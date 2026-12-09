@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Telegram bridge",
+    "description": "Talk to DeepSeek Harness sessions from a Telegram chat. A text message becomes a prompt in the chat's bound session, and every turn of that session — including one started on the desktop — is delivered back to the chat. Tool approvals and agent questions arrive as inline buttons. /new creates a session, /sessions lists recent ones, /open reopens one by number or id, /stop cancels a turn, /status, /model and /goal report and change the bound session. Open Plugins → Telegram bridge → Configure to enter the bot token from @BotFather and the allowed chat ids; the token is stored as a credential called TELEGRAM_BOT_TOKEN, not in the profile configuration. The bot polls Telegram from the Harness Host and answers only the listed chat ids; an unknown chat only receives its own chat id.",
+    "detail": "docs/DETAIL.md"
+  }
+}

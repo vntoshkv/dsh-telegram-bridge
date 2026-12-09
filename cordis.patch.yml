@@ -1,0 +1,13 @@
+# The Telegram bridge runs one long-polling bot inside the Harness Host.
+# The token is read from the DSH credential store under `tokenEnv`, so the
+# secret never lives in this patch. `allowedChatIds` starts empty on purpose:
+# an unlisted chat only receives its own chat id and the pairing hint.
+- insert:
+    - id: telegram-bridge
+      name: '@local/telegram-bridge'
+      config:
+        tokenEnv: 'TELEGRAM_BOT_TOKEN'
+        allowedChatIds: []
+        mirrorDesktopTurns: true
+        proxyUrl: ''
+        approvalTimeoutMinutes: 15

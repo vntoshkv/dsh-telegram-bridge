@@ -1,0 +1,1216 @@
+/**
+ * Telegram bridge — control DeepSeek Harness from a Telegram chat.
+ *
+ * The plugin runs a long-polling Bot API client inside the Harness Host and
+ * mirrors sessions both ways:
+ *
+ * - A chat message becomes a prompt in the chat's bound Session.
+ * - Every turn of a bound Session — whichever client started it — is delivered
+ *   back to the chat, so the Telegram conversation follows the desktop one.
+ * - `approval/request` and `user-questions/request` answerers turn blocking
+ *   Host questions into inline keyboards, so an unattended bot turn can still
+ *   be authorized from the phone.
+ *
+ * Bindings live in one JSON document under the DSH home, never in the model
+ * context, and every outbound message is plain text.
+ *
+ * Install with Plugin Manager **Add plugin** pointing at this directory.
+ *
+ * @module telegram-bridge
+ */
+
+import { randomUUID } from 'node:crypto'
+import path from 'node:path'
+import { createRequire } from 'node:module'
+import { Telegram, TelegramError } from './lib/telegram.js'
+import { StateStore } from './lib/state.js'
+import { registerSettingsRoutes } from './lib/settings.js'
+import { parseProxy } from './lib/http.js'
+import * as fmt from './lib/format.js'
+
+/**
+ * Resolve one shipped package from the running installation.
+ *
+ * A workspace-linked bundle brings no dependencies of its own, so the shipped
+ * modules are located through the dsh installation anchors.
+ * @param {string} spec Package specifier.
+ * @returns {any} The loaded module.
+ */
+function resolveFromInstall(spec) {
+  const anchors = []
+  if (process.env.DSH_INSTALL_DIR) anchors.push(process.env.DSH_INSTALL_DIR)
+  if (process.resourcesPath) {
+    anchors.push(path.join(process.resourcesPath, 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh'))
+    anchors.push(path.join(process.resourcesPath, 'app', 'dsh', 'node_modules', '@deepseek-ai', 'dsh'))
+    anchors.push(path.join(process.resourcesPath, 'dsh', 'node_modules', '@deepseek-ai', 'dsh'))
+  }
+  const execDir = path.dirname(process.execPath)
+  anchors.push(path.join(execDir, '..', 'Resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh'))
+  anchors.push(path.join(execDir, '..', 'Resources', 'app', 'dsh', 'node_modules', '@deepseek-ai', 'dsh'))
+
+  for (const anchor of anchors) {
+    try {
+      return createRequire(path.join(anchor, 'package.json'))(spec)
+    } catch (error) {
+      if (error && error.code === 'MODULE_NOT_FOUND') continue
+      throw error
+    }
+  }
+  throw new Error(`cannot resolve ${spec} from the DSH installation`)
+}
+
+const schemastery = resolveFromInstall('@deepseek-ai/schemastery')
+const z = schemastery.default ?? schemastery
+const homePaths = resolveFromInstall('@deepseek-ai/dsh-home-paths')
+const credentialsModule = resolveFromInstall('@deepseek-ai/dsh-credentials')
+const credentialRef = credentialsModule.credentialRef ?? ((name) => name)
+
+/** Credential name used when `tokenEnv` is left at its default. */
+const DEFAULT_CREDENTIAL = 'TELEGRAM_BOT_TOKEN'
+/** Telegram's own per-message ceiling, in characters. */
+const TELEGRAM_LIMIT = 4096
+
+const HELP = [
+  '🤖 Мост DeepSeek Harness',
+  '',
+  'Отправьте текст — он уйдёт в активную сессию, ответ придёт сюда.',
+  '',
+  '/new [папка] — новая сессия в папке (по умолчанию из настроек)',
+  '/sessions — последние сессии',
+  '/open <номер|id> — открыть существующую сессию',
+  '/close — отвязать чат от сессии',
+  '/stop — прервать текущий ход',
+  '/status — что сейчас открыто',
+  '/model — список моделей; /model provider/model выбрать',
+  '/goal — цель сессии; /goal pause|resume|complete|clear',
+  '/help — эта справка',
+  '',
+  'Подтверждения инструментов и вопросы агента приходят кнопками.',
+].join('\n')
+
+/** Plugin configuration. */
+export const Config = z.object({
+  token: z.string().role('secret').default(''),
+  tokenEnv: z.string().role('credential-ref').default(DEFAULT_CREDENTIAL),
+  allowedChatIds: z.array(z.union([z.number(), z.string()])).default([]),
+  cwd: z.string().default(''),
+  agentPreset: z.string().default(''),
+  statePath: z.string().default(''),
+  proxyUrl: z.string().default(''),
+  chunkChars: z.number().step(1).min(500).max(4000).default(3800),
+  mirrorDesktopTurns: z.boolean().default(true),
+  approvalTimeoutMinutes: z.number().step(1).min(1).max(120).default(15),
+  pollTimeoutSeconds: z.number().step(1).min(5).max(49).default(45),
+})
+
+/** Services this plugin cannot work without. */
+export const inject = ['sessionController', 'agents', 'credentials']
+
+/**
+ * Render one thrown value for a chat message.
+ * @param {unknown} error Thrown value.
+ * @returns {string} Single-line description.
+ */
+function describe(error) {
+  if (error instanceof TelegramError) return error.description || error.message
+  if (error && typeof error === 'object') {
+    const message = error.message
+    if (typeof message === 'string' && message !== '') return fmt.truncate(message, 700)
+  }
+  return fmt.truncate(String(error), 700)
+}
+
+/**
+ * Resolve the state file path from configuration.
+ * @param {Record<string, any>} config Plugin configuration.
+ * @returns {string} Absolute path.
+ */
+function stateFile(config) {
+  const custom = String(config.statePath ?? '').trim()
+  if (custom === '') return homePaths.dshHomePath('telegram-bridge', 'state.json')
+  return path.isAbsolute(custom) ? custom : homePaths.dshHomePath(custom)
+}
+
+/** One running bridge: polling loop, session mirror, and interactive answerers. */
+class Bridge {
+  /**
+   * @param {any} ctx Plugin context.
+   * @param {Record<string, any>} config Plugin configuration.
+   */
+  constructor(ctx, config) {
+    this.ctx = ctx
+    this.config = config
+    this.abort = new AbortController()
+    this.state = new StateStore(stateFile(config))
+    this.botUsername = null
+    this.lastPollError = null
+    /** @type {Telegram | null} */
+    this.api = null
+    /** @type {Map<string, any>} `${sessionId}#${turn}` → turn delivery state. */
+    this.turns = new Map()
+    /** @type {Map<string, any>} Approval token → pending decision. */
+    this.approvals = new Map()
+    /** @type {Map<string, any>} Question token → pending question. */
+    this.questions = new Map()
+    /** @type {Map<string, any>} Chat id → waiter for a free-text answer. */
+    this.answerWaiters = new Map()
+    /** @type {Map<string, any[]>} Chat id → last `/sessions` page. */
+    this.lists = new Map()
+    /** @type {Map<string, number>} Session id → prompts admitted from Telegram. */
+    this.prompts = new Map()
+    /** @type {Map<string, number>} Chat id → last pairing-hint time. */
+    this.hinted = new Map()
+    this.questionSeq = 0
+    this.typingTimer = null
+    this.disposers = []
+  }
+
+  /** Start polling and register listeners; returns the teardown. */
+  start() {
+    this.disposers.push(this.ctx.on('session/event', (session, event) => this.#onSessionEvent(session, event)))
+    this.disposers.push(this.ctx.on('approval/request', (request, next) => this.#onApproval(request, next)))
+    this.disposers.push(this.ctx.on('user-questions/request', (request, next) => this.#onQuestion(request, next)))
+    this.typingTimer = setInterval(() => this.#pokeTyping(), 4500)
+    this.typingTimer.unref?.()
+    this.disposers.push(
+      registerSettingsRoutes({
+        ctx: this.ctx,
+        config: this.config,
+        bridge: this,
+        credentialRef,
+        Telegram,
+        log: (level, message) => this.#log(level, message),
+      }),
+    )
+    void this.#boot()
+    return () => this.#dispose()
+  }
+
+  /**
+   * Whether one chat may use the bot.
+   * @param {number|string} chatId Telegram chat id.
+   * @returns {boolean} Allowlist decision, read live from the configuration.
+   */
+  #isAllowed(chatId) {
+    const ids = Array.isArray(this.config.allowedChatIds) ? this.config.allowedChatIds : []
+    const key = String(chatId).trim()
+    return ids.some((id) => String(id).trim() === key)
+  }
+
+  /**
+   * Live state for the settings page.
+   * @returns {Record<string, any>} Status snapshot.
+   */
+  status() {
+    return {
+      active: this.api !== null && !this.abort.signal.aborted,
+      botUsername: this.botUsername,
+      lastError: this.lastPollError,
+      statePath: this.state.file,
+      chats: this.state.chats().map((entry) => ({ chatId: entry.chatId, sessionId: entry.sessionId })),
+    }
+  }
+
+  /** Load persisted state, then poll until the plugin unloads. */
+  async #boot() {
+    await this.state.load()
+    await this.#poll()
+  }
+
+  /** Release every external resource this bridge owns. */
+  #dispose() {
+    this.abort.abort()
+    if (this.typingTimer !== null) clearInterval(this.typingTimer)
+    for (const dispose of this.disposers) {
+      try {
+        dispose()
+      } catch {
+        // A listener already removed itself.
+      }
+    }
+    this.disposers = []
+    for (const entry of [...this.approvals.values()]) entry.settle('unavailable')
+    for (const entry of this.answerWaiters.values()) entry.resolve(null)
+    this.answerWaiters.clear()
+    void this.state.flush()
+  }
+
+  /**
+   * Resolve the bot token from the credential store.
+   * @returns {Promise<string | undefined>} Token, when configured and present.
+   */
+  async #token() {
+    const direct = String(this.config.token ?? '').trim()
+    if (direct !== '') return direct
+    const name = String(this.config.tokenEnv ?? '').trim()
+    if (name === '') return undefined
+    try {
+      const hit = await this.ctx.credentials.resolve(credentialRef(name))
+      return hit && typeof hit.value === 'string' && hit.value.trim() !== '' ? hit.value.trim() : undefined
+    } catch (error) {
+      this.#log('warn', `cannot read credential ${name}: ${describe(error)}`)
+      return undefined
+    }
+  }
+
+  /** Long-poll Telegram forever, backing off on failures. */
+  async #poll() {
+    let announced = false
+    while (!this.abort.signal.aborted) {
+      const token = await this.#token()
+      if (!token) {
+        if (!announced) {
+          announced = true
+          this.#log('warn', `no bot token: set credential ${this.config.tokenEnv || DEFAULT_CREDENTIAL} or the plugin's token field`)
+        }
+        await sleep(15000, this.abort.signal)
+        continue
+      }
+      announced = false
+      try {
+        parseProxy(this.config.proxyUrl)
+      } catch (error) {
+        const message = describe(error)
+        this.lastPollError = message
+        if (this.reportedProxyError !== message) {
+          this.reportedProxyError = message
+          this.#log('warn', message)
+        }
+        await sleep(30000, this.abort.signal)
+        continue
+      }
+      this.reportedProxyError = null
+      const api = new Telegram(token, { signal: this.abort.signal, proxy: this.config.proxyUrl })
+      this.api = api
+      try {
+        if (this.botUsername === null) {
+          const me = await api.getMe()
+          this.botUsername = typeof me?.username === 'string' && me.username !== '' ? me.username : null
+        }
+        const updates = await api.getUpdates(this.state.offset, Number(this.config.pollTimeoutSeconds) || 45)
+        this.lastPollError = null
+        for (const update of updates) {
+          this.state.offset = update.update_id + 1
+          await this.#handleUpdate(api, update).catch((error) => this.#log('warn', `update failed: ${describe(error)}`))
+        }
+        if (updates.length > 0) await this.state.flush()
+      } catch (error) {
+        if (this.abort.signal.aborted) break
+        const rejected = error instanceof TelegramError && error.status === 401
+        if (rejected) {
+          this.botUsername = null
+          this.api = null
+        }
+        this.lastPollError = describe(error)
+        const wait = rejected
+          ? 30000
+          : error instanceof TelegramError && error.retryAfter
+            ? error.retryAfter * 1000
+            : 4000
+        this.#log('warn', `poll failed: ${describe(error)}`)
+        await sleep(wait, this.abort.signal)
+      }
+    }
+  }
+
+  /**
+   * Dispatch one Bot API update.
+   * @param {Telegram} api Client.
+   * @param {any} update Update payload.
+   */
+  async #handleUpdate(api, update) {
+    if (update.callback_query) return this.#onCallback(api, update.callback_query)
+    const message = update.message
+    if (!message) return
+    const chatId = message.chat?.id
+    if (chatId === undefined) return
+    if (!this.#isAllowed(chatId)) return this.#hintPairing(api, chatId)
+    if (typeof message.text !== 'string' || message.text.trim() === '') {
+      if (message.photo || message.document || message.voice || message.audio) {
+        await this.#send(api, chatId, 'Пока поддерживается только текст.')
+      }
+      return
+    }
+    const text = message.text.trim()
+    if (text.startsWith('/')) return this.#onCommand(api, chatId, text)
+    const waiter = this.answerWaiters.get(String(chatId))
+    if (waiter) {
+      this.answerWaiters.delete(String(chatId))
+      waiter.resolve(text)
+      return
+    }
+    return this.#onPrompt(api, chatId, text)
+  }
+
+  /**
+   * Tell an unknown chat which id to allowlist, at most once a minute.
+   * @param {Telegram} api Client.
+   * @param {number} chatId Unknown chat.
+   */
+  async #hintPairing(api, chatId) {
+    const key = String(chatId)
+    const last = this.hinted.get(key) ?? 0
+    if (Date.now() - last < 60000) return
+    this.hinted.set(key, Date.now())
+    await this.#send(
+      api,
+      chatId,
+      [
+        '🔒 Этот чат не подключён к DeepSeek Harness.',
+        '',
+        `Chat ID: ${chatId}`,
+        '',
+        'Откройте настройки плагина Telegram bridge и добавьте этот номер в allowedChatIds.',
+      ].join('\n'),
+    )
+  }
+
+  /**
+   * Route one slash command.
+   * @param {Telegram} api Client.
+   * @param {number} chatId Target chat.
+   * @param {string} text Raw command line.
+   */
+  async #onCommand(api, chatId, text) {
+    const [head, ...rest] = text.split(/\s+/)
+    const command = head.replace(/@[\w_]+$/, '').toLowerCase()
+    const argument = rest.join(' ').trim()
+    switch (command) {
+      case '/start':
+      case '/help':
+        return this.#send(api, chatId, HELP)
+      case '/new':
+        return this.#createSession(api, chatId, argument)
+      case '/sessions':
+        return this.#listSessions(api, chatId, argument)
+      case '/open':
+        return this.#openSession(api, chatId, argument)
+      case '/close':
+        return this.#closeSession(api, chatId)
+      case '/stop':
+        return this.#stop(api, chatId)
+      case '/status':
+        return this.#status(api, chatId)
+      case '/model':
+        return this.#model(api, chatId, argument)
+      case '/goal':
+        return this.#goal(api, chatId, argument)
+      case '/skip': {
+        const waiter = this.answerWaiters.get(String(chatId))
+        if (!waiter) return this.#send(api, chatId, 'Сейчас нечего пропускать.')
+        this.answerWaiters.delete(String(chatId))
+        waiter.resolve(null)
+        return undefined
+      }
+      default:
+        return this.#send(api, chatId, `Неизвестная команда: ${command}\n\n${HELP}`)
+    }
+  }
+
+  /**
+   * Create a Session and bind the chat to it.
+   * @param {Telegram} api Client.
+   * @param {number} chatId Target chat.
+   * @param {string} argument Optional directory.
+   * @param {boolean} [announce] Whether to describe the new session.
+   * @returns {Promise<string>} The new session id.
+   */
+  async #createSession(api, chatId, argument, announce = true) {
+    const cwd = argument !== '' ? argument : String(this.config.cwd ?? '').trim()
+    const preset = String(this.config.agentPreset ?? '').trim()
+    const created = await this.ctx.sessionController.create({
+      ...(cwd !== '' ? { cwd } : {}),
+      ...(preset !== '' ? { agentPreset: preset } : {}),
+    })
+    this.state.bind(chatId, created.sessionId)
+    await this.state.flush()
+    if (announce) {
+      await this.#send(
+        api,
+        chatId,
+        [`🆕 Сессия ${fmt.shortId(created.sessionId)}`, cwd !== '' ? `Папка: ${cwd}` : '', '', 'Отправьте задачу текстом.']
+          .filter((line) => line !== '')
+          .join('\n'),
+      )
+    }
+    return created.sessionId
+  }
+
+  /**
+   * List recent sessions and remember the page for `/open`.
+   * @param {Telegram} api Client.
+   * @param {number} chatId Target chat.
+   * @param {string} argument Optional page size.
+   */
+  async #listSessions(api, chatId, argument) {
+    const size = Math.max(1, Math.min(20, Number.parseInt(argument, 10) || 10))
+    const items = await this.#sessions()
+    if (items.length === 0) return this.#send(api, chatId, 'Сессий пока нет. Начните с /new.')
+    const rows = items.slice(0, size)
+    this.lists.set(String(chatId), rows)
+    const bound = this.state.chat(chatId)?.sessionId
+    const lines = rows.map((item, index) => {
+      const marker = item.sessionId === bound ? '▸' : ' '
+      const running = item.running ? ' · ⏳' : ''
+      return `${marker} ${index + 1}. ${fmt.titleOf(item)} — ${fmt.timeAgo(item.updatedAt)} · ${fmt.shortId(item.sessionId)}${running}`
+    })
+    lines.push('', 'Открыть: /open <номер> или /open <id>')
+    await this.#send(api, chatId, lines.join('\n'))
+  }
+
+  /**
+   * Read visible sessions, falling back to live sessions when the controller
+   * cannot serve the list.
+   * @returns {Promise<any[]>} Summary rows, most recent first.
+   */
+  async #sessions() {
+    try {
+      const page = await this.ctx.sessionController.list({}, this.abort.signal)
+      return (page.items ?? []).filter((item) => item.origin !== 'subagent')
+    } catch (error) {
+      this.#log('warn', `session list failed: ${describe(error)}`)
+      const store = this.ctx.get('sessions')
+      const sessions = typeof store?.list === 'function' ? store.list() : []
+      return sessions.map((session) => ({
+        sessionId: session.id,
+        updatedAt: Number(session.header?.createdAt) || Date.now(),
+        running: false,
+        blank: false,
+        cwd: session.header?.cwd,
+      }))
+    }
+  }
+
+  /**
+   * Bind the chat to an existing session and show a short history preview.
+   * @param {Telegram} api Client.
+   * @param {number} chatId Target chat.
+   * @param {string} argument Index or id.
+   */
+  async #openSession(api, chatId, argument) {
+    if (argument === '') {
+      return this.#send(api, chatId, 'Укажите номер из /sessions или id сессии: /open 3')
+    }
+    let sessionId
+    if (/^\d+$/.test(argument)) {
+      const rows = this.lists.get(String(chatId)) ?? []
+      const row = rows[Number(argument) - 1]
+      if (!row) return this.#send(api, chatId, 'Нет такого номера — обновите список командой /sessions.')
+      sessionId = row.sessionId
+    } else {
+      const items = await this.#sessions()
+      const exact = items.find((item) => item.sessionId === argument)
+      const prefix = exact ?? items.find((item) => item.sessionId.startsWith(argument))
+      if (!prefix) return this.#send(api, chatId, `Сессия ${argument} не найдена.`)
+      sessionId = prefix.sessionId
+    }
+    this.state.bind(chatId, sessionId)
+    await this.state.flush()
+    const preview = await this.#history(sessionId)
+    await this.#send(
+      api,
+      chatId,
+      [`📂 Открыта сессия ${fmt.shortId(sessionId)}`, '', preview || 'История пуста — можно писать задачу.'].join('\n'),
+    )
+  }
+
+  /**
+   * Render the last few messages of a session.
+   * @param {string} sessionId Session identity.
+   * @returns {Promise<string>} Plain-text preview.
+   */
+  async #history(sessionId) {
+    try {
+      const page = await this.ctx.sessionController.events(
+        { address: { kind: 'session', sessionId }, maxMessages: 8 },
+        this.abort.signal,
+      )
+      const lines = []
+      for (const record of page.records ?? []) {
+        if (record.type !== 'event') continue
+        const event = record.event
+        if (!event || typeof event !== 'object') continue
+        if (event.type === 'user/message' && event.data?.source?.kind === 'user') {
+          const text = fmt.userText(event.data)
+          if (text !== '') lines.push(`👤 ${fmt.truncate(text, 400)}`)
+        } else if (event.type === 'assistant/message') {
+          const text = fmt.assistantText(event.data?.message)
+          if (text !== '') lines.push(`🤖 ${fmt.truncate(text, 700)}`)
+        }
+      }
+      return lines.slice(-8).join('\n\n')
+    } catch (error) {
+      this.#log('warn', `history failed: ${describe(error)}`)
+      return ''
+    }
+  }
+
+  /**
+   * Remove the chat's binding.
+   * @param {Telegram} api Client.
+   * @param {number} chatId Target chat.
+   */
+  async #closeSession(api, chatId) {
+    const binding = this.state.chat(chatId)
+    if (!binding) return this.#send(api, chatId, 'Чат и так не привязан.')
+    this.state.unbind(chatId)
+    await this.state.flush()
+    await this.#send(api, chatId, `Отвязано от сессии ${fmt.shortId(binding.sessionId)}. Сессия продолжает существовать.`)
+  }
+
+  /**
+   * Cancel the running turn of the bound session.
+   * @param {Telegram} api Client.
+   * @param {number} chatId Target chat.
+   */
+  async #stop(api, chatId) {
+    const binding = this.state.chat(chatId)
+    if (!binding) return this.#send(api, chatId, 'Нет активной сессии.')
+    try {
+      this.ctx.sessionController.cancel({ sessionId: binding.sessionId })
+      await this.#send(api, chatId, '⏹ Отправил запрос на остановку.')
+    } catch (error) {
+      await this.#send(api, chatId, `Нечего останавливать: ${describe(error)}`)
+    }
+  }
+
+  /**
+   * Describe the chat binding and the session's live state.
+   * @param {Telegram} api Client.
+   * @param {number} chatId Target chat.
+   */
+  async #status(api, chatId) {
+    const binding = this.state.chat(chatId)
+    if (!binding) return this.#send(api, chatId, 'Нет активной сессии. /new — создать, /sessions — выбрать.')
+    const lines = [`🔗 Сессия ${fmt.shortId(binding.sessionId)}`]
+    const rows = await this.#sessions()
+    const summary = rows.find((item) => item.sessionId === binding.sessionId)
+    if (summary) {
+      lines.push(`Название: ${fmt.titleOf(summary)}`)
+      if (summary.cwd) lines.push(`Папка: ${summary.cwd}`)
+      lines.push(`Активность: ${fmt.timeAgo(summary.updatedAt)}`)
+    }
+    try {
+      const state = await this.ctx.sessionController.state({ sessionId: binding.sessionId }, this.abort.signal)
+      lines.push(`Ход: ${state.running ? 'выполняется' : 'ожидает'}`)
+      if (Array.isArray(state.queue) && state.queue.length > 0) lines.push(`В очереди: ${state.queue.length}`)
+      if (Array.isArray(state.pendingInput) && state.pendingInput.length > 0) {
+        lines.push(`Ждёт ответа: ${state.pendingInput.join(', ')}`)
+      }
+    } catch {
+      // A cold session has no readable live state.
+    }
+    await this.#send(api, chatId, lines.join('\n'))
+  }
+
+  /**
+   * Show the model catalog or select a route for the bound session.
+   * @param {Telegram} api Client.
+   * @param {number} chatId Target chat.
+   * @param {string} argument Optional `provider/model`.
+   */
+  async #model(api, chatId, argument) {
+    let catalog
+    try {
+      catalog = await this.ctx.sessionController.modelCatalog()
+    } catch (error) {
+      return this.#send(api, chatId, `Каталог моделей недоступен: ${describe(error)}`)
+    }
+    if (argument === '') {
+      const lines = [`🧠 По умолчанию: ${catalog.default.provider}/${catalog.default.model}`]
+      for (const group of catalog.groups ?? []) {
+        for (const model of group.models ?? []) lines.push(`· ${group.id}/${model.id}${model.reasoning ? ' (reasoning)' : ''}`)
+      }
+      lines.push('', 'Выбрать: /model provider/model')
+      return this.#send(api, chatId, fmt.truncate(lines.join('\n'), TELEGRAM_LIMIT - 100))
+    }
+    const binding = this.state.chat(chatId)
+    if (!binding) return this.#send(api, chatId, 'Сначала создайте или откройте сессию.')
+    const slash = argument.indexOf('/')
+    if (slash <= 0 || slash === argument.length - 1) {
+      return this.#send(api, chatId, 'Формат: /model provider/model, например /model deepseek/deepseek-chat')
+    }
+    const provider = argument.slice(0, slash)
+    const model = argument.slice(slash + 1)
+    try {
+      const selected = await this.ctx.sessionController.selectModel({ sessionId: binding.sessionId, provider, model })
+      await this.#send(api, chatId, `🧠 Модель: ${selected.selected.provider}/${selected.selected.model}`)
+    } catch (error) {
+      await this.#send(api, chatId, `Не удалось выбрать модель: ${describe(error)}`)
+    }
+  }
+
+  /**
+   * Show or mutate the bound session's goal.
+   * @param {Telegram} api Client.
+   * @param {number} chatId Target chat.
+   * @param {string} argument Optional verb.
+   */
+  async #goal(api, chatId, argument) {
+    const goals = this.ctx.get('goals')
+    if (!goals) return this.#send(api, chatId, 'Сервис целей не подключён в этом профиле.')
+    const binding = this.state.chat(chatId)
+    if (!binding) return this.#send(api, chatId, 'Нет активной сессии.')
+    const agent = await this.#agentFor(binding.sessionId)
+    if (!agent) return this.#send(api, chatId, 'Сессия не активна — отправьте сообщение, чтобы её загрузить.')
+    const view = goals.get(agent)
+    if (!view) return this.#send(api, chatId, 'У сессии нет цели.')
+    const verb = argument.toLowerCase()
+    if (verb !== '') {
+      try {
+        const ref = { id: view.id, revision: view.revision }
+        if (verb === 'pause') goals.pause(agent, ref)
+        else if (verb === 'resume') goals.resume(agent, ref)
+        else if (verb === 'complete') goals.complete(agent, ref)
+        else if (verb === 'clear') goals.clear(agent, ref)
+        else return this.#send(api, chatId, 'Использование: /goal [pause|resume|complete|clear]')
+      } catch (error) {
+        return this.#send(api, chatId, `Не удалось: ${describe(error)}`)
+      }
+    }
+    const current = goals.get(agent)
+    if (!current) return this.#send(api, chatId, '🎯 Цель очищена.')
+    await this.#send(
+      api,
+      chatId,
+      [
+        `🎯 ${current.objective}`,
+        '',
+        `Фаза: ${current.phase}`,
+        `Раунды: ${current.roundsStarted}/${current.maxGoalRounds}`,
+        `Автопродолжение: ${current.activation}`,
+        current.blockedReason ? `Блокер: ${current.blockedReason.code} — ${current.blockedReason.message}` : '',
+      ]
+        .filter((line) => line !== '')
+        .join('\n'),
+    )
+  }
+
+  /**
+   * Resolve the live agent of a session, resuming it when possible.
+   * @param {string} sessionId Session identity.
+   * @returns {Promise<any | undefined>} Agent handle.
+   */
+  async #agentFor(sessionId) {
+    const live = this.ctx.agents.get(sessionId)
+    if (live) return live
+    try {
+      const result = await this.ctx.sessionController.resolveAgent(sessionId)
+      return result && result.agent ? result.agent : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Deliver free text as a prompt, creating a session when the chat has none.
+   * @param {Telegram} api Client.
+   * @param {number} chatId Source chat.
+   * @param {string} text Prompt text.
+   */
+  async #onPrompt(api, chatId, text) {
+    let binding = this.state.chat(chatId)
+    if (!binding) {
+      const sessionId = await this.#createSession(api, chatId, '', false)
+      binding = { sessionId }
+      await this.#send(api, chatId, `🆕 Новая сессия ${fmt.shortId(sessionId)}`)
+    }
+    await this.#prompt(api, chatId, binding.sessionId, text)
+  }
+
+  /**
+   * Admit one prompt into a session.
+   * @param {Telegram} api Client.
+   * @param {number} chatId Source chat.
+   * @param {string} sessionId Target session.
+   * @param {string} text Prompt text.
+   */
+  async #prompt(api, chatId, sessionId, text) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 20000)
+    timer.unref?.()
+    this.prompts.set(sessionId, (this.prompts.get(sessionId) ?? 0) + 1)
+    try {
+      await this.ctx.sessionController.prompt(
+        {
+          requestId: randomUUID(),
+          sessionId,
+          mode: 'queue',
+          content: [{ type: 'text', text }],
+          clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+        },
+        controller.signal,
+      )
+    } catch (error) {
+      const pending = (this.prompts.get(sessionId) ?? 1) - 1
+      if (pending > 0) this.prompts.set(sessionId, pending)
+      else this.prompts.delete(sessionId)
+      await this.#send(api, chatId, `⚠️ Не удалось отправить: ${describe(error)}`)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /**
+   * Mirror one session event into the bound chat.
+   * @param {any} session Emitting session.
+   * @param {any} event Committed event.
+   */
+  #onSessionEvent(session, event) {
+    try {
+      const chatId = this.state.chatForSession(session.id)
+      if (!chatId || !event || typeof event !== 'object') return
+      const data = event.data && typeof event.data === 'object' ? event.data : {}
+      const turn = Number.isSafeInteger(data.turn) ? data.turn : 0
+      const key = `${session.id}#${turn}`
+      switch (event.type) {
+        case 'turn/start': {
+          const pending = this.prompts.get(session.id) ?? 0
+          const fromTelegram = pending > 0
+          if (fromTelegram) {
+            if (pending === 1) this.prompts.delete(session.id)
+            else this.prompts.set(session.id, pending - 1)
+          }
+          if (!fromTelegram && !this.config.mirrorDesktopTurns) return
+          this.turns.set(key, {
+            chatId: String(chatId),
+            sessionId: session.id,
+            turn,
+            texts: [],
+            progressId: null,
+            progressPending: false,
+            progressAt: 0,
+            fromTelegram,
+          })
+          return
+        }
+        case 'assistant/message': {
+          const state = this.turns.get(key)
+          if (!state) return
+          const text = fmt.assistantText(data.message)
+          if (text !== '') state.texts.push(text)
+          return
+        }
+        case 'tool/call': {
+          const state = this.turns.get(key)
+          if (state) this.#noteTool(state, String(data.name ?? 'tool'))
+          return
+        }
+        case 'turn/end': {
+          void this.#finishTurn(key, data.reason)
+          return
+        }
+        default:
+          return
+      }
+    } catch (error) {
+      this.#log('warn', `session event failed: ${describe(error)}`)
+    }
+  }
+
+  /**
+   * Refresh the small "current tool" message of a running turn.
+   * @param {any} state Turn delivery state.
+   * @param {string} name Tool name.
+   */
+  #noteTool(state, name) {
+    const api = this.api
+    if (!api) return
+    const text = `⚙️ ${fmt.truncate(name, 60)}`
+    const now = Date.now()
+    if (state.progressId === null) {
+      if (state.progressPending) return
+      state.progressPending = true
+      state.progressAt = now
+      api
+        .sendMessage(state.chatId, text)
+        .then((message) => {
+          state.progressId = message.message_id
+        })
+        .catch(() => {})
+      return
+    }
+    if (now - state.progressAt < 1200) return
+    state.progressAt = now
+    api.editMessageText(state.chatId, state.progressId, text).catch(() => {})
+  }
+
+  /**
+   * Deliver the answer of a finished turn and drop its transient state.
+   * @param {string} key Turn key.
+   * @param {any} reason Turn end reason.
+   */
+  async #finishTurn(key, reason) {
+    const state = this.turns.get(key)
+    if (!state) return
+    this.turns.delete(key)
+    const api = this.api
+    if (!api) return
+    if (state.progressId !== null) {
+      api.deleteMessage(state.chatId, state.progressId).catch(() => {})
+    }
+    const text = state.texts.join('\n\n').trim()
+    if (text !== '') {
+      await this.#sendLong(api, state.chatId, text)
+      return
+    }
+    const label = fmt.turnEndLabel(reason)
+    if (label !== '') {
+      await this.#send(api, state.chatId, label)
+      return
+    }
+    if (state.fromTelegram) await this.#send(api, state.chatId, '✅ Готово, но текстового ответа нет.')
+  }
+
+  /** Refresh the typing indicator for every chat with a running turn. */
+  #pokeTyping() {
+    const api = this.api
+    if (!api) return
+    const chats = new Set()
+    for (const state of this.turns.values()) chats.add(state.chatId)
+    for (const chatId of chats) api.sendChatAction(chatId).catch(() => {})
+  }
+
+  /**
+   * Turn one approval request into an inline keyboard decision.
+   * @param {any} request Approval request event.
+   * @param {() => Promise<string>} next Delegation.
+   * @returns {Promise<string>} Approval outcome.
+   */
+  #onApproval(request, next) {
+    const chatId = request?.agent ? this.state.chatForSession(request.agent.id) : undefined
+    if (!chatId || !this.api || !this.#isAllowed(chatId)) return next()
+    return this.#askApproval(String(chatId), request)
+  }
+
+  /**
+   * Ask one chat to allow or reject a tool action.
+   * @param {string} chatId Target chat.
+   * @param {any} request Approval request.
+   * @returns {Promise<string>} Approval outcome.
+   */
+  async #askApproval(chatId, request) {
+    const api = this.api
+    if (!api) return 'unavailable'
+    const token = randomUUID().slice(0, 8)
+    const reason = typeof request.reason === 'string' && request.reason !== ''
+      ? `\n\nПричина: ${fmt.truncate(request.reason, 500)}`
+      : ''
+    let message
+    try {
+      message = await api.sendMessage(chatId, `🔐 Нужно подтверждение\n\nИнструмент: ${request.toolName}${reason}`, {
+        reply_markup: {
+          inline_keyboard: [[
+            { text: '✅ Разрешить', callback_data: `ap:${token}:y` },
+            { text: '⛔ Отклонить', callback_data: `ap:${token}:n` },
+          ]],
+        },
+      })
+    } catch (error) {
+      this.#log('warn', `approval prompt failed: ${describe(error)}`)
+      return 'unavailable'
+    }
+    const timeoutMs = Math.max(1, Number(this.config.approvalTimeoutMinutes) || 15) * 60000
+    return new Promise((resolve) => {
+      let settled = false
+      const entry = {
+        chatId,
+        messageId: message.message_id,
+        toolName: request.toolName,
+        settle: (outcome) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          request.signal?.removeEventListener?.('abort', onAbort)
+          this.approvals.delete(token)
+          resolve(outcome)
+        },
+      }
+      const onAbort = () => entry.settle('cancelled')
+      const timer = setTimeout(() => entry.settle('unavailable'), timeoutMs)
+      timer.unref?.()
+      request.signal?.addEventListener?.('abort', onAbort, { once: true })
+      this.approvals.set(token, entry)
+    })
+  }
+
+  /**
+   * Turn one structured user-question request into chat messages.
+   * @param {any} request User-question request event.
+   * @param {() => Promise<any>} next Delegation.
+   * @returns {Promise<any>} Answer batch.
+   */
+  #onQuestion(request, next) {
+    const chatId = request?.agent ? this.state.chatForSession(request.agent.id) : undefined
+    if (!chatId || !this.api || !this.#isAllowed(chatId)) return next()
+    return this.#askQuestions(String(chatId), request)
+  }
+
+  /**
+   * Ask every question of one request, in order.
+   * @param {string} chatId Target chat.
+   * @param {any} request User-question request.
+   * @returns {Promise<{ answers: any[] }>} Answer batch.
+   */
+  async #askQuestions(chatId, request) {
+    const answers = []
+    const questions = Array.isArray(request.questions) ? request.questions : []
+    for (const question of questions) {
+      if (request.signal?.aborted) break
+      try {
+        const answer = await this.#askOne(chatId, question, request.signal)
+        if (answer) answers.push(answer)
+      } catch (error) {
+        this.#log('warn', `question failed: ${describe(error)}`)
+        break
+      }
+    }
+    return { answers }
+  }
+
+  /**
+   * Ask one question, as buttons when it has options, as text otherwise.
+   * @param {string} chatId Target chat.
+   * @param {any} question Question item.
+   * @param {AbortSignal | undefined} signal Cancellation.
+   * @returns {Promise<{ id: string, selected: string[], custom?: string } | null>} One answer.
+   */
+  async #askOne(chatId, question, signal) {
+    const api = this.api
+    if (!api) return null
+    if (signal?.aborted) return null
+    const options = Array.isArray(question.options) ? question.options : []
+    const head = []
+    if (question.header) head.push(`📌 ${question.header}`)
+    head.push(`❓ ${question.question}`)
+    if (question.detail) head.push('', fmt.truncate(question.detail, 2500))
+    const intro = head.join('\n')
+    if (options.length === 0) {
+      await this.#send(api, chatId, `${intro}\n\nОтветьте текстом или /skip.`)
+      const text = await this.#waitText(chatId, signal)
+      if (text === null || text === '') return { id: question.id, selected: [] }
+      return { id: question.id, selected: [], custom: text }
+    }
+    const token = `q${++this.questionSeq}`
+    const multi = question.multiSelect === true
+    const hint = multi ? '\n\nМожно выбрать несколько, затем «Готово».' : ''
+    const answer = await new Promise((resolve) => {
+      let settled = false
+      const entry = {
+        chatId,
+        question,
+        multi,
+        token,
+        selected: new Set(),
+        messageId: null,
+        finish: (value) => {
+          if (settled) return
+          settled = true
+          signal?.removeEventListener?.('abort', onAbort)
+          this.questions.delete(token)
+          resolve(value)
+        },
+      }
+      const onAbort = () => entry.finish(null)
+      signal?.addEventListener?.('abort', onAbort, { once: true })
+      this.questions.set(token, entry)
+      api
+        .sendMessage(chatId, `${intro}${hint}`, { reply_markup: this.#questionKeyboard(entry) })
+        .then((message) => {
+          entry.messageId = message.message_id
+        })
+        .catch(() => entry.finish(null))
+    })
+    if (!answer) return null
+    if (answer.kind === 'custom') {
+      const text = await this.#waitText(chatId, signal)
+      if (text === null || text === '') return { id: question.id, selected: answer.selected ?? [] }
+      return { id: question.id, selected: answer.selected ?? [], custom: text }
+    }
+    return { id: question.id, selected: answer.selected }
+  }
+
+  /**
+   * Build the inline keyboard of one open question.
+   * @param {any} entry Pending question entry.
+   * @returns {{ inline_keyboard: any[][] }} Telegram reply markup.
+   */
+  #questionKeyboard(entry) {
+    const options = Array.isArray(entry.question.options) ? entry.question.options : []
+    const rows = options.map((option, index) => {
+      const checked = entry.selected.has(option.label)
+      const text = `${checked ? '✅ ' : ''}${fmt.truncate(option.label, 55)}`
+      return [{ text, callback_data: `q:${entry.token}:${index}` }]
+    })
+    if (entry.multi) rows.push([{ text: '✔️ Готово', callback_data: `q:${entry.token}:done` }])
+    rows.push([{ text: '✏️ Свой ответ', callback_data: `q:${entry.token}:text` }])
+    return { inline_keyboard: rows }
+  }
+
+  /**
+   * Route one inline-keyboard callback.
+   * @param {Telegram} api Client.
+   * @param {any} query Callback query.
+   */
+  async #onCallback(api, query) {
+    const chatId = query?.message?.chat?.id
+    if (chatId === undefined || !this.#isAllowed(chatId)) return
+    const data = typeof query.data === 'string' ? query.data : ''
+    const [prefix, token, action] = data.split(':')
+    if (prefix === 'ap') {
+      const entry = this.approvals.get(token)
+      if (!entry) {
+        await api.answerCallbackQuery(query.id, 'Запрос уже неактуален').catch(() => {})
+        return
+      }
+      const allowed = action === 'y'
+      entry.settle(allowed ? 'allowed-once' : 'rejected')
+      await api.answerCallbackQuery(query.id, allowed ? 'Разрешено' : 'Отклонено').catch(() => {})
+      api
+        .editMessageText(entry.chatId, entry.messageId, `${allowed ? '✅ Разрешено' : '⛔ Отклонено'}: ${entry.toolName}`)
+        .catch(() => {})
+      return
+    }
+    if (prefix === 'q') {
+      const entry = this.questions.get(token)
+      if (!entry) {
+        await api.answerCallbackQuery(query.id, 'Вопрос уже закрыт').catch(() => {})
+        return
+      }
+      if (action === 'done') {
+        entry.finish({ kind: 'selected', selected: [...entry.selected] })
+        await api.answerCallbackQuery(query.id, 'Ответ отправлен').catch(() => {})
+        return
+      }
+      if (action === 'text') {
+        entry.finish({ kind: 'custom', selected: [...entry.selected] })
+        await api.answerCallbackQuery(query.id, 'Напишите ответ сообщением').catch(() => {})
+        return
+      }
+      const index = Number.parseInt(action, 10)
+      const option = (entry.question.options ?? [])[index]
+      if (!option || typeof option.label !== 'string') {
+        await api.answerCallbackQuery(query.id, 'Нет такого варианта').catch(() => {})
+        return
+      }
+      if (entry.multi) {
+        if (entry.selected.has(option.label)) entry.selected.delete(option.label)
+        else entry.selected.add(option.label)
+        await api.answerCallbackQuery(query.id, entry.selected.has(option.label) ? 'Выбрано' : 'Снято').catch(() => {})
+        if (entry.messageId !== null) {
+          api.editMessageReplyMarkup(entry.chatId, entry.messageId, this.#questionKeyboard(entry)).catch(() => {})
+        }
+        return
+      }
+      entry.finish({ kind: 'selected', selected: [option.label] })
+      await api.answerCallbackQuery(query.id, 'Ответ отправлен').catch(() => {})
+      if (entry.messageId !== null) {
+        api
+          .editMessageText(entry.chatId, entry.messageId, `❓ ${entry.question.question}\n\n✅ ${option.label}`)
+          .catch(() => {})
+      }
+    }
+  }
+
+  /**
+   * Wait for the next plain text message in a chat.
+   * @param {string} chatId Target chat.
+   * @param {AbortSignal | undefined} signal Cancellation.
+   * @returns {Promise<string | null>} Answer text, or null when skipped.
+   */
+  #waitText(chatId, signal) {
+    return new Promise((resolve) => {
+      let settled = false
+      const entry = {
+        resolve: (value) => {
+          if (settled) return
+          settled = true
+          signal?.removeEventListener?.('abort', onAbort)
+          if (this.answerWaiters.get(chatId) === entry) this.answerWaiters.delete(chatId)
+          resolve(typeof value === 'string' ? value.trim() : null)
+        },
+      }
+      const onAbort = () => entry.resolve(null)
+      signal?.addEventListener?.('abort', onAbort, { once: true })
+      this.answerWaiters.set(chatId, entry)
+    })
+  }
+
+  /**
+   * Send one message, logging rather than throwing on failure.
+   * @param {Telegram} api Client.
+   * @param {string} chatId Target chat.
+   * @param {string} text Message text.
+   */
+  async #send(api, chatId, text) {
+    try {
+      return await api.sendMessage(chatId, text)
+    } catch (error) {
+      this.#log('warn', `send failed: ${describe(error)}`)
+      return undefined
+    }
+  }
+
+  /**
+   * Send text that may exceed one Telegram message.
+   * @param {Telegram} api Client.
+   * @param {string} chatId Target chat.
+   * @param {string} text Message text.
+   */
+  async #sendLong(api, chatId, text) {
+    const limit = Math.min(TELEGRAM_LIMIT - 96, Math.max(500, Number(this.config.chunkChars) || 3800))
+    for (const chunk of fmt.splitText(text, limit)) await this.#send(api, chatId, chunk)
+  }
+
+  /**
+   * Log one canonical line.
+   * @param {'info' | 'warn' | 'error'} level Severity.
+   * @param {string} message Text.
+   */
+  #log(level, message) {
+    const line = `[telegram-bridge] ${message}`
+    try {
+      const logger = this.ctx.logger
+      const write = logger && typeof logger[level] === 'function' ? logger[level] : undefined
+      if (write) write.call(logger, line)
+      else console.log(line)
+    } catch {
+      console.log(line)
+    }
+  }
+}
+
+/**
+ * Sleep for a bounded time, waking early when the bridge unloads.
+ * @param {number} ms Duration.
+ * @param {AbortSignal} signal Cancellation.
+ * @returns {Promise<void>}
+ */
+function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve()
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    timer.unref?.()
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/**
+ * Start the bridge for one plugin activation.
+ * @param {any} ctx Plugin context.
+ * @param {Record<string, any>} config Validated configuration.
+ * @returns {() => void} Teardown.
+ */
+export function apply(ctx, config) {
+  return ctx.effect(() => {
+    const bridge = new Bridge(ctx, config)
+    return bridge.start()
+  })
+}
