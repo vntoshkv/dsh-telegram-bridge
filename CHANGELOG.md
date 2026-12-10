@@ -2,6 +2,13 @@
 
 All notable changes to this plugin are documented here.
 
+## [1.6.3] - 2026-12-10
+
+### Changed
+
+- When an answer spans several messages, the keyboard rides the last part
+  instead of the first, so the buttons sit next to the text the user just read.
+
 ## [1.6.2] - 2026-12-10
 
 ### Fixed
