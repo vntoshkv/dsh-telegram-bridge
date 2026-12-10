@@ -109,6 +109,14 @@ const MENU = {
   ],
 }
 
+/** Actions offered right after a session is opened. */
+const OPENED = {
+  inline_keyboard: [
+    [{ text: '📊 Статус', callback_data: 'c:status' }, { text: '⏹ Остановить', callback_data: 'c:stop' }],
+    [{ text: '📂 Сессии', callback_data: 'c:sessions' }, { text: '☰ Меню', callback_data: 'c:help' }],
+  ],
+}
+
 /** Plugin configuration. */
 export const Config = z.object({
   token: z.string().role('secret').default(''),
@@ -528,14 +536,22 @@ class Bridge {
     if (argument === '') {
       return this.#send(api, chatId, 'Укажите номер из /sessions или id сессии: /open 3')
     }
+    let items = await this.#sessions()
     let sessionId
     if (/^\d+$/.test(argument)) {
-      const rows = this.lists.get(String(chatId)) ?? []
+      const key = String(chatId)
+      let rows = this.lists.get(key) ?? []
+      // The page may be gone: the plugin restarted, or /sessions was never sent
+      // in this chat. Resolve the number against a fresh list instead of
+      // refusing a command the user just read about.
+      if (!rows[Number(argument) - 1]) {
+        rows = items.slice(0, 20)
+        this.lists.set(key, rows)
+      }
       const row = rows[Number(argument) - 1]
       if (!row) return this.#send(api, chatId, 'Нет такого номера — обновите список командой /sessions.')
       sessionId = row.sessionId
     } else {
-      const items = await this.#sessions()
       const exact = items.find((item) => item.sessionId === argument)
       const prefix = exact ?? items.find((item) => item.sessionId.startsWith(argument))
       if (!prefix) return this.#send(api, chatId, `Сессия ${argument} не найдена.`)
@@ -543,12 +559,20 @@ class Bridge {
     }
     this.state.bind(chatId, sessionId)
     await this.state.flush()
+    items = await this.#sessions()
+    const summary = items.find((item) => item.sessionId === sessionId)
     const preview = await this.#history(sessionId)
-    await this.#send(
-      api,
-      chatId,
-      [`📂 Открыта сессия ${fmt.shortId(sessionId)}`, '', preview || 'История пуста — можно писать задачу.'].join('\n'),
+    const head = [`📂 Открыта сессия ${fmt.shortId(sessionId)}`]
+    if (summary) {
+      head.push(fmt.titleOf(summary))
+      if (summary.cwd) head.push(`Папка: ${summary.cwd}`)
+    }
+    head.push(
+      summary?.running === true
+        ? 'Сейчас выполняется ход — отправленный текст встанет в очередь.'
+        : 'Можно писать текст: он уйдёт в эту сессию, ответ придёт сюда.',
     )
+    await this.#send(api, chatId, [...head, '', preview || 'История пуста.'].join('\n'), { reply_markup: OPENED })
   }
 
   /**
@@ -1127,7 +1151,7 @@ class Bridge {
       // list that changed since it was rendered.
       const sessionId = data.slice(2).trim()
       if (sessionId === '') return undefined
-      await api.answerCallbackQuery(query.id).catch(() => {})
+      await api.answerCallbackQuery(query.id, 'Открываю…').catch(() => {})
       const messageId = query.message?.message_id
       if (messageId !== undefined) {
         api.editMessageReplyMarkup(chatId, messageId, { inline_keyboard: [] }).catch(() => {})

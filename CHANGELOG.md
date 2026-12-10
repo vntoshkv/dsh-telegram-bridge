@@ -2,6 +2,20 @@
 
 All notable changes to this plugin are documented here.
 
+## [1.5.1] - 2026-12-10
+
+### Fixed
+
+- `/open <номер>` failed after a plugin restart, when the remembered page was
+  gone: the number is now resolved against a fresh list.
+- Tapping a session gave no feedback until the history preview arrived; the
+  callback is answered immediately.
+
+### Changed
+
+- The opened-session message reports the title, the directory and whether a turn
+  is running, and carries buttons for status, stop, the session list and the menu.
+
 ## [1.5.0] - 2026-12-10
 
 ### Added
