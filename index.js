@@ -123,8 +123,8 @@ const MENU = {
 /** Actions offered right after a session is opened. */
 const OPENED = {
   inline_keyboard: [
+    [{ text: '☰ Меню', callback_data: 'c:menu' }, { text: '📂 Сессии', callback_data: 'c:sessions' }],
     [{ text: '📊 Статус', callback_data: 'c:status' }, { text: '⏹ Остановить', callback_data: 'c:stop' }],
-    [{ text: '📂 Сессии', callback_data: 'c:sessions' }, { text: '☰ Меню', callback_data: 'c:menu' }],
   ],
 }
 
@@ -573,51 +573,67 @@ class Bridge {
     await this.state.flush()
     items = await this.#sessions()
     const summary = items.find((item) => item.sessionId === sessionId)
-    const preview = await this.#history(sessionId)
-    const head = [`📂 Открыта сессия ${fmt.shortId(sessionId)}`]
+    const entries = await this.#history(sessionId)
+    const lines = [`📂 Открыта сессия ${fmt.shortId(sessionId)}`]
     if (summary) {
-      head.push(fmt.titleOf(summary))
-      if (summary.cwd) head.push(`Папка: ${summary.cwd}`)
+      lines.push(fmt.titleOf(summary))
+      if (summary.cwd) lines.push(`Папка: ${summary.cwd}`)
     }
-    head.push(
+    lines.push(
       summary?.running === true
         ? 'Сейчас выполняется ход — отправленный текст встанет в очередь.'
         : 'Можно писать текст: он уйдёт в эту сессию, ответ придёт сюда.',
+      '',
     )
-    const body = preview === ''
-      ? 'История пуста — можно писать задачу.'
-      : `Последние сообщения (фрагменты, до 500 символов):\n\n${preview}`
-    await this.#send(api, chatId, [...head, '', body].join('\n'), { reply_markup: OPENED })
+    if (entries.length === 0) {
+      lines.push('История пуста — можно писать задачу.')
+    } else {
+      const last = entries[entries.length - 1]
+      const earlier = entries.slice(-4, -1)
+      if (earlier.length > 0) {
+        lines.push(`Ранее, кратко (${earlier.length}):`)
+        for (const entry of earlier) {
+          const mark = entry.role === 'user' ? '👤' : '🤖'
+          lines.push(`${mark} ${fmt.truncate(entry.text.replace(/\s+/g, ' '), 140)}`)
+        }
+        lines.push('')
+      }
+      lines.push(last.role === 'user' ? 'Ваше последнее сообщение:' : 'Последний ответ:')
+      lines.push('')
+      lines.push(fmt.truncate(last.text, 2600))
+    }
+    await this.#send(api, chatId, lines.join('\n'), { reply_markup: OPENED })
   }
 
   /**
-   * Render the last few messages of a session.
+   * Read the most recent messages of a session, oldest first.
    * @param {string} sessionId Session identity.
-   * @returns {Promise<string>} Plain-text preview.
+   * @returns {Promise<Array<{ role: 'user' | 'assistant', text: string }>>} Messages.
    */
   async #history(sessionId) {
     try {
       const page = await this.ctx.sessionController.events(
-        { address: { kind: 'session', sessionId }, maxMessages: 8 },
+        { address: { kind: 'session', sessionId }, maxMessages: 12 },
         this.abort.signal,
       )
-      const lines = []
+      /** @type {Array<{ role: 'user' | 'assistant', text: string }>} */
+      const entries = []
       for (const record of page.records ?? []) {
         if (record.type !== 'event') continue
         const event = record.event
         if (!event || typeof event !== 'object') continue
         if (event.type === 'user/message' && event.data?.source?.kind === 'user') {
           const text = fmt.userText(event.data)
-          if (text !== '') lines.push(`👤 ${fmt.truncate(text, 320)}`)
+          if (text !== '') entries.push({ role: 'user', text })
         } else if (event.type === 'assistant/message') {
           const text = fmt.answerOf(event.data?.message)
-          if (text !== '') lines.push(`🤖 ${fmt.truncate(text, 500)}`)
+          if (text !== '') entries.push({ role: 'assistant', text })
         }
       }
-      return lines.slice(-6).join('\n\n')
+      return entries
     } catch (error) {
       this.#log('warn', `history failed: ${describe(error)}`)
-      return ''
+      return []
     }
   }
 

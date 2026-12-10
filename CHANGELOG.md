@@ -2,6 +2,15 @@
 
 All notable changes to this plugin are documented here.
 
+## [1.6.1] - 2026-12-10
+
+### Changed
+
+- The opened-session message shows the last message almost in full (2600
+  characters) instead of 500, and lists earlier ones as one-line summaries, so
+  the preview no longer reads like a cut-off answer.
+- `☰ Меню` is the first button of the opened-session keyboard.
+
 ## [1.6.0] - 2026-12-10
 
 ### Fixed
