@@ -65,6 +65,30 @@ in the form, so the setup can be checked before saving. An unknown scheme is rej
 on save; an unreachable proxy appears in the page status and in the chat as a send
 error. Only the bot own requests use the proxy; the rest of Harness is untouched.
 
+## Installing a local checkout
+
+The plugin is not published to npm, so **Add plugin** in the Plugin Manager,
+which installs from a registry, cannot reach it. A profile links it instead, the
+same way any workspace bundle is linked:
+
+1. Keep the checkout somewhere permanent — a session folder is deleted with the
+   session, and the profile would point at nothing.
+2. Add it to the profile as a linked dependency:
+
+   ```
+   dsh plugin --profile desktop add link:C:/path/to/dsh-telegram-bridge
+   ```
+
+3. List the bundle in `dsh.profile.bundles` of the profile's `package.json`, so
+   that its `cordis.patch.yml` is applied:
+
+   ```json
+   "bundles": ["@deepseek-ai/dsh-base", "...", "@local/telegram-bridge"]
+   ```
+
+4. Restart Harness, then open **Plugins → Telegram bridge → Configure** and enter
+   the bot token and the chat id.
+
 ## Security
 
 - The bot token lives in the credential store (`TELEGRAM_BOT_TOKEN`), never in
