@@ -600,9 +600,10 @@ class Bridge {
       }
       lines.push(last.role === 'user' ? 'Ваше последнее сообщение:' : 'Последний ответ:')
       lines.push('')
-      lines.push(fmt.truncate(last.text, 2600))
+      // Full text: a long answer is split across messages instead of shortened.
+      lines.push(last.text)
     }
-    await this.#send(api, chatId, lines.join('\n'), { reply_markup: OPENED })
+    await this.#sendLong(api, chatId, lines.join('\n'), { reply_markup: OPENED })
   }
 
   /**
@@ -1303,17 +1304,25 @@ class Bridge {
    * @param {Telegram} api Client.
    * @param {string} chatId Target chat.
    * @param {string} text Message text.
+   * @param {Record<string, any>} [extra] Extra fields for the first message, such as a keyboard.
    */
-  async #sendLong(api, chatId, text) {
+  async #sendLong(api, chatId, text, extra = {}) {
     const limit = Math.min(TELEGRAM_LIMIT - 96, Math.max(500, Number(this.config.chunkChars) || 3800))
     if (this.config.formatMarkdown === false) {
-      for (const chunk of fmt.splitText(text, limit)) await this.#send(api, chatId, chunk)
+      let first = true
+      for (const chunk of fmt.splitText(text, limit)) {
+        await this.#send(api, chatId, chunk, first ? extra : {})
+        first = false
+      }
       return
     }
     // Escaping widens the text, so the planner keeps every rendered chunk
     // inside one message whatever characters the answer contains.
+    let first = true
     for (const chunk of fitChunks(text, Math.floor(limit * 0.8), TELEGRAM_LIMIT - 96)) {
-      await this.#sendFormatted(api, chatId, chunk)
+      // The keyboard rides the first part, where the eye lands.
+      await this.#sendFormatted(api, chatId, chunk, first ? extra : {})
+      first = false
     }
   }
 
@@ -1323,17 +1332,18 @@ class Bridge {
    * @param {Telegram} api Client.
    * @param {string} chatId Target chat.
    * @param {string} chunk Source Markdown chunk.
+   * @param {Record<string, any>} [extra] Extra fields, such as a keyboard.
    */
-  async #sendFormatted(api, chatId, chunk) {
+  async #sendFormatted(api, chatId, chunk, extra = {}) {
     const html = toTelegramHtml(chunk)
     if (html === '') return
     if (html.length > TELEGRAM_LIMIT - 96) {
       // Defensive only: fitChunks bounds every chunk it returns.
-      await this.#send(api, chatId, fmt.truncate(chunk, TELEGRAM_LIMIT - 200))
+      await this.#send(api, chatId, fmt.truncate(chunk, TELEGRAM_LIMIT - 200), extra)
       return
     }
     try {
-      await api.sendMessage(chatId, html, { parse_mode: 'HTML' })
+      await api.sendMessage(chatId, html, { parse_mode: 'HTML', ...extra })
       return
     } catch (error) {
       // A 400 means Telegram rejected the markup itself; anything else is a
@@ -1344,7 +1354,7 @@ class Bridge {
       }
       this.#log('warn', `markup rejected, sending plain text: ${describe(error)}`)
     }
-    await this.#send(api, chatId, chunk)
+    await this.#send(api, chatId, chunk, extra)
   }
 
   /**

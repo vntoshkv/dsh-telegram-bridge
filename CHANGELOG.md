@@ -2,6 +2,14 @@
 
 All notable changes to this plugin are documented here.
 
+## [1.6.2] - 2026-12-10
+
+### Fixed
+
+- The exhausted preview still cut the last message at 2600 characters. It is now
+  delivered whole: a long answer is split across messages, with the keyboard on
+  the first part, instead of being shortened.
+
 ## [1.6.1] - 2026-12-10
 
 ### Changed
