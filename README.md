@@ -65,6 +65,19 @@ in the form, so the setup can be checked before saving. An unknown scheme is rej
 on save; an unreachable proxy appears in the page status and in the chat as a send
 error. Only the bot own requests use the proxy; the rest of Harness is untouched.
 
+## Security
+
+- The bot token lives in the credential store (`TELEGRAM_BOT_TOKEN`), never in
+  the profile configuration, and is never echoed into a chat.
+- `allowedChatIds` is a closed list: empty means the bot answers nobody, and an
+  unknown chat only learns its own id.
+- The settings routes are same-origin and, on the default loopback listener,
+  accept only a loopback origin — a page served from a name that resolves to
+  `127.0.0.1` (DNS rebinding) is refused.
+- An unanswered approval fails closed after `approvalTimeoutMinutes`, and an
+  inline decision counts only in the chat the prompt was sent to.
+- Only `http://` and `https://` targets become links in delivered answers.
+
 ## Commands
 
 | Command | Effect |

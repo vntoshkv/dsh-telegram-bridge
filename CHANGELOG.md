@@ -2,6 +2,25 @@
 
 All notable changes to this plugin are documented here.
 
+## [1.4.1] - 2026-12-10
+
+### Security
+
+- The settings route refused a cross-origin write by comparing `Origin` with
+  `Host`, which a page served from a name resolving to `127.0.0.1` satisfies
+  (DNS rebinding). The check now also requires the origin to be loopback whenever
+  the web server is bound to a loopback address, which is the default; an
+  unknown bind address is treated as loopback, so the guard fails closed.
+- An inline approval or question decision is honoured only in the chat the
+  prompt was sent to; a callback replayed from another allowlisted chat no
+  longer settles it.
+
+### Fixed
+
+- The direct (no proxy) request path ignored `timeoutMs`, so a stalled
+  connection could hold the poll loop for the platform fetch ceiling instead of
+  the configured deadline.
+
 ## [1.4.0] - 2026-12-10
 
 ### Added

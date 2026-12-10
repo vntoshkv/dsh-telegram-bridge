@@ -1073,6 +1073,12 @@ class Bridge {
         await api.answerCallbackQuery(query.id, 'Запрос уже неактуален').catch(() => {})
         return
       }
+      // The decision belongs to the chat the prompt was sent to; a callback
+      // replayed from another allowlisted chat must not settle it.
+      if (String(entry.chatId) !== String(chatId)) {
+        await api.answerCallbackQuery(query.id, 'Это подтверждение из другого чата').catch(() => {})
+        return
+      }
       const allowed = action === 'y'
       entry.settle(allowed ? 'allowed-once' : 'rejected')
       await api.answerCallbackQuery(query.id, allowed ? 'Разрешено' : 'Отклонено').catch(() => {})
@@ -1085,6 +1091,10 @@ class Bridge {
       const entry = this.questions.get(token)
       if (!entry) {
         await api.answerCallbackQuery(query.id, 'Вопрос уже закрыт').catch(() => {})
+        return
+      }
+      if (String(entry.chatId) !== String(chatId)) {
+        await api.answerCallbackQuery(query.id, 'Этот вопрос из другого чата').catch(() => {})
         return
       }
       if (action === 'done') {
