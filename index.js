@@ -391,7 +391,7 @@ class Bridge {
       case '/start':
       case '/help':
       case '/menu':
-        return this.#send(api, chatId, HELP, MENU)
+        return this.#send(api, chatId, HELP, { reply_markup: MENU })
       case '/new':
         return this.#createSession(api, chatId, argument)
       case '/sessions':
@@ -481,7 +481,7 @@ class Bridge {
         ],
       ],
     }
-    await this.#send(api, chatId, lines.join('\n'), keyboard)
+    await this.#send(api, chatId, lines.join('\n'), { reply_markup: keyboard })
   }
 
   /**
@@ -1108,7 +1108,7 @@ class Bridge {
           return this.#goal(api, chatId, '')
         case 'help':
         default:
-          return this.#send(api, chatId, HELP, MENU)
+          return this.#send(api, chatId, HELP, { reply_markup: MENU })
       }
     }
     if (prefix === 'o') {
