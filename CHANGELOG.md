@@ -2,6 +2,21 @@
 
 All notable changes to this plugin are documented here.
 
+## [1.5.0] - 2026-12-10
+
+### Added
+
+- An inline menu behind `/start`, `/help` and `/menu`: new session, session
+  list, status, stop, model and goal are one tap away.
+- `/sessions` is now a keyboard with one button per session, carrying the full
+  session id, so a tap opens that session and the button cannot go stale when
+  the list changes.
+
+### Fixed
+
+- Session labels showed `session-` instead of the id code: `shortId` took the
+  first eight characters of `session-<uuid>`, which made `/open <id>` unusable.
+
 ## [1.4.1] - 2026-12-10
 
 ### Security

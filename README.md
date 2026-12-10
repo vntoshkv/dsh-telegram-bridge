@@ -13,7 +13,8 @@ the Harness Host, so no extra process, port, or public URL is needed.
   (`user-questions/request`) for a bound Session arrive as an inline keyboard.
   The blocking Host request waits for the tap.
 - Sessions are listed and reopened with their titles, so a session created on
-  the desktop can be continued from the phone and vice versa.
+  the desktop can be continued from the phone and vice versa. The list is a
+  keyboard: one button per session, so opening one is a tap, not a typed id.
 
 ## Setup
 
@@ -114,6 +115,7 @@ same way any workspace bundle is linked:
 | `/status` | Binding, title, directory, activity, live turn state |
 | `/model` | Model catalog; `/model provider/model` selects a route |
 | `/goal` | Current goal; `/goal pause\|resume\|complete\|clear` |
+| `/menu` | Inline menu of the commands below |
 | `/skip` | Skip a free-text question |
 
 ## Configuration

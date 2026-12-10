@@ -84,10 +84,20 @@ const HELP = [
   '/status — что сейчас открыто',
   '/model — список моделей; /model provider/model выбрать',
   '/goal — цель сессии; /goal pause|resume|complete|clear',
+  '/menu — меню кнопками',
   '/help — эта справка',
   '',
-  'Подтверждения инструментов и вопросы агента приходят кнопками.',
+  'Команды, список сессий, подтверждения инструментов и вопросы агента приходят кнопками.',
 ].join('\n')
+
+/** Inline menu offered by /start, /help and /menu. */
+const MENU = {
+  inline_keyboard: [
+    [{ text: '🆕 Новая сессия', callback_data: 'c:new' }, { text: '📂 Сессии', callback_data: 'c:sessions' }],
+    [{ text: '📊 Статус', callback_data: 'c:status' }, { text: '⏹ Остановить', callback_data: 'c:stop' }],
+    [{ text: '🧠 Модель', callback_data: 'c:model' }, { text: '🎯 Цель', callback_data: 'c:goal' }],
+  ],
+}
 
 /** Plugin configuration. */
 export const Config = z.object({
@@ -380,7 +390,8 @@ class Bridge {
     switch (command) {
       case '/start':
       case '/help':
-        return this.#send(api, chatId, HELP)
+      case '/menu':
+        return this.#send(api, chatId, HELP, MENU)
       case '/new':
         return this.#createSession(api, chatId, argument)
       case '/sessions':
@@ -456,8 +467,21 @@ class Bridge {
       const running = item.running ? ' · ⏳' : ''
       return `${marker} ${index + 1}. ${fmt.titleOf(item)} — ${fmt.timeAgo(item.updatedAt)} · ${fmt.shortId(item.sessionId)}${running}`
     })
-    lines.push('', 'Открыть: /open <номер> или /open <id>')
-    await this.#send(api, chatId, lines.join('\n'))
+    lines.push('', 'Нажмите сессию, чтобы открыть её, или /open <номер>.')
+    const keyboard = {
+      inline_keyboard: [
+        ...rows.map((item, index) => [{
+          text: `${item.sessionId === bound ? '▸ ' : ''}${index + 1}. ${fmt.truncate(fmt.titleOf(item), 44)}`,
+          callback_data: `o:${item.sessionId}`,
+        }]),
+        [
+          { text: '🔄 Обновить', callback_data: 'c:sessions' },
+          { text: '🆕 Новая', callback_data: 'c:new' },
+          { text: '☰ Меню', callback_data: 'c:help' },
+        ],
+      ],
+    }
+    await this.#send(api, chatId, lines.join('\n'), keyboard)
   }
 
   /**
@@ -1067,6 +1091,38 @@ class Bridge {
     if (chatId === undefined || !this.#isAllowed(chatId)) return
     const data = typeof query.data === 'string' ? query.data : ''
     const [prefix, token, action] = data.split(':')
+    if (prefix === 'c') {
+      await api.answerCallbackQuery(query.id).catch(() => {})
+      switch (token) {
+        case 'new':
+          return this.#createSession(api, chatId, '')
+        case 'sessions':
+          return this.#listSessions(api, chatId, '')
+        case 'status':
+          return this.#status(api, chatId)
+        case 'stop':
+          return this.#stop(api, chatId)
+        case 'model':
+          return this.#model(api, chatId, '')
+        case 'goal':
+          return this.#goal(api, chatId, '')
+        case 'help':
+        default:
+          return this.#send(api, chatId, HELP, MENU)
+      }
+    }
+    if (prefix === 'o') {
+      // The whole id travels in callback_data, so opening cannot drift with a
+      // list that changed since it was rendered.
+      const sessionId = data.slice(2).trim()
+      if (sessionId === '') return undefined
+      await api.answerCallbackQuery(query.id).catch(() => {})
+      const messageId = query.message?.message_id
+      if (messageId !== undefined) {
+        api.editMessageReplyMarkup(chatId, messageId, { inline_keyboard: [] }).catch(() => {})
+      }
+      return this.#openSession(api, chatId, sessionId)
+    }
     if (prefix === 'ap') {
       const entry = this.approvals.get(token)
       if (!entry) {
@@ -1162,9 +1218,9 @@ class Bridge {
    * @param {string} chatId Target chat.
    * @param {string} text Message text.
    */
-  async #send(api, chatId, text) {
+  async #send(api, chatId, text, extra = {}) {
     try {
-      return await api.sendMessage(chatId, text)
+      return await api.sendMessage(chatId, text, extra)
     } catch (error) {
       this.#log('warn', `send failed: ${describe(error)}`)
       return undefined
