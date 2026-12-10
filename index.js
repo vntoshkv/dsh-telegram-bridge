@@ -1308,21 +1308,18 @@ class Bridge {
    */
   async #sendLong(api, chatId, text, extra = {}) {
     const limit = Math.min(TELEGRAM_LIMIT - 96, Math.max(500, Number(this.config.chunkChars) || 3800))
-    if (this.config.formatMarkdown === false) {
-      let first = true
-      for (const chunk of fmt.splitText(text, limit)) {
-        await this.#send(api, chatId, chunk, first ? extra : {})
-        first = false
-      }
-      return
-    }
+    const markdown = this.config.formatMarkdown !== false
     // Escaping widens the text, so the planner keeps every rendered chunk
     // inside one message whatever characters the answer contains.
-    let first = true
-    for (const chunk of fitChunks(text, Math.floor(limit * 0.8), TELEGRAM_LIMIT - 96)) {
-      // The keyboard rides the first part, where the eye lands.
-      await this.#sendFormatted(api, chatId, chunk, first ? extra : {})
-      first = false
+    const chunks = markdown
+      ? fitChunks(text, Math.floor(limit * 0.8), TELEGRAM_LIMIT - 96)
+      : fmt.splitText(text, limit)
+    for (let index = 0; index < chunks.length; index += 1) {
+      // The keyboard rides the last part: after reading, the buttons are right
+      // there instead of scrolled away above the answer.
+      const tail = index === chunks.length - 1 ? extra : {}
+      if (markdown) await this.#sendFormatted(api, chatId, chunks[index], tail)
+      else await this.#send(api, chatId, chunks[index], tail)
     }
   }
 
