@@ -36,6 +36,7 @@ so nothing has to be edited by hand:
 | Chat ID | `allowedChatIds`, one per line; an empty list means the bot answers nobody |
 | Default directory | `cwd` used by `/new` without an argument |
 | Mirror desktop turns | Deliver turns of sessions started outside Telegram |
+| Format Markdown | Render code blocks, bold text and links as Telegram HTML |
 | Telegram proxy | `proxyUrl`: `http://host:port`, `https://host:port` or `socks5://user:pass@host:port`; empty connects directly |
 | Approval timeout | Minutes before an unanswered approval fails closed |
 
@@ -90,6 +91,7 @@ error. Only the bot own requests use the proxy; the rest of Harness is untouched
 | `statePath` | `""` | Binding file; default under the DSH home |
 | `chunkChars` | `3800` | Maximum characters per Telegram message |
 | `mirrorDesktopTurns` | `true` | Deliver desktop-started turns to the chat |
+| `formatMarkdown` | `true` | Render answers as Telegram HTML; a rejected markup falls back to plain text |
 | `proxyUrl` | `""` | Local HTTP CONNECT or SOCKS5 proxy for every Bot API call |
 | `approvalTimeoutMinutes` | `15` | Unanswered approvals fail closed after this |
 | `pollTimeoutSeconds` | `45` | Long-poll window |
@@ -97,8 +99,10 @@ error. Only the bot own requests use the proxy; the rest of Harness is untouched
 ## Limits
 
 - Text only: photos and documents are acknowledged but not forwarded.
-- Telegram messages are plain text, so model Markdown arrives unrendered.
 - Answers are delivered at turn end; there is no token-by-token streaming.
+- Markdown arrives as Telegram HTML: code blocks, bold, italics, strikethrough,
+  links and quotes render, while tables and other constructs survive as plain
+  text. A rejected markup or an oversized chunk is resent unformatted.
 - The bot answers approvals and questions only for Sessions a chat is bound to.
 - Bindings are one-to-one: binding a Session to a chat unbinds any other chat
   from it.

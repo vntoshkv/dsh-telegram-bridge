@@ -9,5 +9,6 @@
         tokenEnv: 'TELEGRAM_BOT_TOKEN'
         allowedChatIds: []
         mirrorDesktopTurns: true
+        formatMarkdown: true
         proxyUrl: ''
         approvalTimeoutMinutes: 15

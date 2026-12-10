@@ -26,6 +26,7 @@ import { Telegram, TelegramError } from './lib/telegram.js'
 import { StateStore } from './lib/state.js'
 import { registerSettingsRoutes } from './lib/settings.js'
 import { parseProxy } from './lib/http.js'
+import { fitChunks, toTelegramHtml } from './lib/markdown.js'
 import * as fmt from './lib/format.js'
 
 /**
@@ -99,6 +100,7 @@ export const Config = z.object({
   proxyUrl: z.string().default(''),
   chunkChars: z.number().step(1).min(500).max(4000).default(3800),
   mirrorDesktopTurns: z.boolean().default(true),
+  formatMarkdown: z.boolean().default(true),
   approvalTimeoutMinutes: z.number().step(1).min(1).max(120).default(15),
   pollTimeoutSeconds: z.number().step(1).min(5).max(49).default(45),
 })
@@ -780,6 +782,7 @@ class Bridge {
             progressId: null,
             progressPending: false,
             progressAt: 0,
+            closed: false,
             fromTelegram,
           })
           return
@@ -825,6 +828,12 @@ class Bridge {
       api
         .sendMessage(state.chatId, text)
         .then((message) => {
+          // The turn may have ended while this message was in flight; a
+          // progress line outliving its turn would stay in the chat forever.
+          if (state.closed) {
+            api.deleteMessage(state.chatId, message.message_id).catch(() => {})
+            return
+          }
           state.progressId = message.message_id
         })
         .catch(() => {})
@@ -843,6 +852,7 @@ class Bridge {
   async #finishTurn(key, reason) {
     const state = this.turns.get(key)
     if (!state) return
+    state.closed = true
     this.turns.delete(key)
     const api = this.api
     if (!api) return
@@ -1152,14 +1162,53 @@ class Bridge {
   }
 
   /**
-   * Send text that may exceed one Telegram message.
+   * Send text that may exceed one Telegram message, formatted as Telegram HTML
+   * when the plugin is configured for it.
    * @param {Telegram} api Client.
    * @param {string} chatId Target chat.
    * @param {string} text Message text.
    */
   async #sendLong(api, chatId, text) {
     const limit = Math.min(TELEGRAM_LIMIT - 96, Math.max(500, Number(this.config.chunkChars) || 3800))
-    for (const chunk of fmt.splitText(text, limit)) await this.#send(api, chatId, chunk)
+    if (this.config.formatMarkdown === false) {
+      for (const chunk of fmt.splitText(text, limit)) await this.#send(api, chatId, chunk)
+      return
+    }
+    // Escaping widens the text, so the planner keeps every rendered chunk
+    // inside one message whatever characters the answer contains.
+    for (const chunk of fitChunks(text, Math.floor(limit * 0.8), TELEGRAM_LIMIT - 96)) {
+      await this.#sendFormatted(api, chatId, chunk)
+    }
+  }
+
+  /**
+   * Send one chunk as Telegram HTML, falling back to plain text when Telegram
+   * refuses the markup or the escaped chunk would not fit.
+   * @param {Telegram} api Client.
+   * @param {string} chatId Target chat.
+   * @param {string} chunk Source Markdown chunk.
+   */
+  async #sendFormatted(api, chatId, chunk) {
+    const html = toTelegramHtml(chunk)
+    if (html === '') return
+    if (html.length > TELEGRAM_LIMIT - 96) {
+      // Defensive only: fitChunks bounds every chunk it returns.
+      await this.#send(api, chatId, fmt.truncate(chunk, TELEGRAM_LIMIT - 200))
+      return
+    }
+    try {
+      await api.sendMessage(chatId, html, { parse_mode: 'HTML' })
+      return
+    } catch (error) {
+      // A 400 means Telegram rejected the markup itself; anything else is a
+      // transport problem that plain text will not fix either.
+      if (!(error instanceof TelegramError) || error.status !== 400) {
+        this.#log('warn', `send failed: ${describe(error)}`)
+        return
+      }
+      this.#log('warn', `markup rejected, sending plain text: ${describe(error)}`)
+    }
+    await this.#send(api, chatId, chunk)
   }
 
   /**

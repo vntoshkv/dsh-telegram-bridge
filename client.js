@@ -36,6 +36,8 @@ window.__ModuleLoader__.load({
       'field.proxy.hint': 'socks5://host:port, http://host:port, https://host:port или ссылка tg://socks. Логин и пароль можно указать в строке. Ссылка tg://proxy (MTProto) не подойдёт: она не проксирует HTTPS Bot API.',
       'field.mirror': 'Зеркалить ходы с компьютера',
       'field.mirror.hint': 'Присылать в чат ответы сессий, запрошенных не из Telegram.',
+      'field.markdown': 'Форматировать Markdown',
+      'field.markdown.hint': 'Блоки кода, жирный текст и ссылки приходят оформленными (HTML Telegram). Если Telegram отвергнет разметку, сообщение уйдёт простым текстом.',
       'field.timeout': 'Таймаут подтверждений, мин',
       'field.timeout.hint': 'Неотвеченный запрос инструмента отклоняется по истечении этого времени.',
       'field.statePath': 'Файл привязок',
@@ -79,6 +81,8 @@ window.__ModuleLoader__.load({
       'field.proxy.hint': 'socks5://host:port, http://host:port, https://host:port or a tg://socks link. Credentials may be part of the URL. A tg://proxy (MTProto) link cannot carry Bot API HTTPS.',
       'field.mirror': 'Mirror desktop turns',
       'field.mirror.hint': 'Deliver answers of sessions started outside Telegram.',
+      'field.markdown': 'Format Markdown',
+      'field.markdown.hint': 'Code blocks, bold text and links arrive rendered (Telegram HTML). When Telegram rejects the markup the message is sent as plain text.',
       'field.timeout': 'Approval timeout, minutes',
       'field.timeout.hint': 'An unanswered tool approval is rejected after this time.',
       'field.statePath': 'Binding file',
@@ -189,6 +193,7 @@ window.__ModuleLoader__.load({
         cwd: '',
         proxy: '',
         mirror: true,
+        markdown: true,
         timeout: 15,
       });
       const [busy, setBusy] = useState(null);
@@ -202,6 +207,7 @@ window.__ModuleLoader__.load({
           cwd: data.cwd || '',
           proxy: data.proxyUrl || '',
           mirror: data.mirrorDesktopTurns !== false,
+          markdown: data.formatMarkdown !== false,
           timeout: Number(data.approvalTimeoutMinutes) || 15,
         });
       }, []);
@@ -240,6 +246,8 @@ window.__ModuleLoader__.load({
           if (!loaded || (loaded.proxyUrl || '') !== draft.proxy.trim()) body.proxyUrl = draft.proxy.trim();
           const mirrorNow = !loaded || loaded.mirrorDesktopTurns !== false;
           if (mirrorNow !== (draft.mirror === true)) body.mirrorDesktopTurns = draft.mirror === true;
+          const markdownNow = !loaded || loaded.formatMarkdown !== false;
+          if (markdownNow !== (draft.markdown === true)) body.formatMarkdown = draft.markdown === true;
           const timeoutNow = loaded ? Number(loaded.approvalTimeoutMinutes) || 15 : 15;
           if (timeoutNow !== (Number(draft.timeout) || 15)) body.approvalTimeoutMinutes = Number(draft.timeout) || 15;
           if (draft.token.trim() !== '') body.token = draft.token.trim();
@@ -455,6 +463,20 @@ window.__ModuleLoader__.load({
               onChange: (event) => setDraft((current) => ({ ...current, mirror: event.target.checked })),
             }),
             h('span', null, h('span', { className: 'tb-label' }, t('field.mirror')), h('br'), h('span', { className: 'tb-hint' }, t('field.mirror.hint'))),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'tb-field' },
+          h(
+            'label',
+            { className: 'tb-check' },
+            h('input', {
+              type: 'checkbox',
+              checked: draft.markdown,
+              onChange: (event) => setDraft((current) => ({ ...current, markdown: event.target.checked })),
+            }),
+            h('span', null, h('span', { className: 'tb-label' }, t('field.markdown')), h('br'), h('span', { className: 'tb-hint' }, t('field.markdown.hint'))),
           ),
         ),
         h(
