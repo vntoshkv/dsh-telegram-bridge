@@ -1020,7 +1020,7 @@ class Bridge {
    * @returns {Promise<string>} Approval outcome.
    */
   #onApproval(request, next) {
-    const agentId = request?.agent?.id
+    const agentId = request?.agent?.session?.id ?? request?.agent?.id
     const chatId = agentId ? this.state.chatForSession(agentId) : undefined
     this.#trace('approval', {
       agent: agentId ? String(agentId) : null,
@@ -1090,7 +1090,9 @@ class Bridge {
    * @returns {Promise<any>} Answer batch.
    */
   #onQuestion(request, next) {
-    const agentId = request?.agent?.id
+    // The live Session is the authoritative identity: the SDK bridge resolves a
+    // question the same way, so an `id` that differs cannot lose the chat.
+    const agentId = request?.agent?.session?.id ?? request?.agent?.id
     const chatId = agentId ? this.state.chatForSession(agentId) : undefined
     this.#trace('question', {
       agent: agentId ? String(agentId) : null,
