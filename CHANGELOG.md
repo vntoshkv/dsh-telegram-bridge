@@ -2,6 +2,15 @@
 
 All notable changes to this plugin are documented here.
 
+## [1.7.3] - 2026-12-10
+
+### Added
+
+- The plugin appends its own log to `bridge.log` next to the binding file, with
+  instance starts and answerer decisions. The Host logger is out of reach and a
+  reload can leave two instances alive, so a file is the only place where every
+  instance's view is visible.
+
 ## [1.7.2] - 2026-12-10
 
 ### Added

@@ -20,7 +20,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { Telegram, TelegramError } from './lib/telegram.js'
@@ -222,6 +222,7 @@ class Bridge {
     this.disposers.push(this.ctx.on('user-questions/request', (request, next) => this.#onQuestion(request, next)))
     this.typingTimer = setInterval(() => this.#pokeTyping(), 4500)
     this.typingTimer.unref?.()
+    this.#log('info', `bridge instance started (pid ${process.pid})`)
     this.disposers.push(
       registerSettingsRoutes({
         ctx: this.ctx,
@@ -1108,8 +1109,10 @@ class Bridge {
    * @param {Record<string, any>} [data] Facts about the decision.
    */
   #trace(event, data = {}) {
-    this.trace.push({ at: Date.now(), event, ...data })
+    const entry = { at: Date.now(), event, ...data }
+    this.trace.push(entry)
     if (this.trace.length > 24) this.trace.splice(0, this.trace.length - 24)
+    this.#writeLog('info', `trace ${JSON.stringify(entry)}`)
   }
 
   /**
@@ -1435,6 +1438,32 @@ class Bridge {
       else console.log(line)
     } catch {
       console.log(line)
+    }
+    this.#writeLog(level, line)
+  }
+
+  /**
+   * Append one line to the plugin's own log file.
+   *
+   * The Host logger is not reachable from outside the application, and after a
+   * reload several bridge instances may coexist: one answers while another
+   * serves the settings route. A file keeps what every instance saw.
+   * @param {string} level Severity.
+   * @param {string} line Message.
+   */
+  #writeLog(level, line) {
+    try {
+      const directory = path.dirname(this.state.file)
+      mkdirSync(directory, { recursive: true })
+      const file = path.join(directory, 'bridge.log')
+      try {
+        if (statSync(file).size > 512 * 1024) renameSync(file, `${file}.1`)
+      } catch {
+        // The file does not exist yet.
+      }
+      appendFileSync(file, `${new Date().toISOString()} ${level} ${line}\n`, 'utf8')
+    } catch {
+      // Diagnostics must never break delivery.
     }
   }
 }
