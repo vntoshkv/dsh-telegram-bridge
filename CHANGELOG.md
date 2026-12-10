@@ -2,6 +2,17 @@
 
 All notable changes to this plugin are documented here.
 
+## [1.7.0] - 2026-12-10
+
+### Added
+
+- The progress line reports how many tools the turn has called, which one is
+  running now, and the elapsed time once it passes five seconds; it refreshes at
+  most every 2.5 seconds to stay inside Telegram's edit rate limit.
+- A prompt sent while a turn is already running is confirmed in the chat
+  («⏳ Ход уже выполняется — текст встал в очередь.») instead of leaving the user
+  wondering whether the message arrived.
+
 ## [1.6.3] - 2026-12-10
 
 ### Changed

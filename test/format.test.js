@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { answerOf, hasToolCall, shortId, splitText, truncate } from '../lib/format.js'
+import { answerOf, hasToolCall, progressLabel, shortId, splitText, truncate } from '../lib/format.js'
 
 test('shortId drops the session prefix so the code is visible', () => {
   assert.equal(shortId('session-1230dc3f-9f7f-4ee9-976a-0470b338fa97'), '1230dc3f')
@@ -46,4 +46,17 @@ test('answerOf drops reasoning blocks but keeps text', () => {
   }
   assert.equal(answerOf(message), 'Ответ.')
   assert.equal(answerOf(undefined), '')
+})
+test('progressLabel counts tools with Russian plural forms', () => {
+  assert.equal(progressLabel(1, 'read'), '⚙️ 1 инструмент · read')
+  assert.equal(progressLabel(3, 'pwsh'), '⚙️ 3 инструмента · pwsh')
+  assert.equal(progressLabel(7, 'grep'), '⚙️ 7 инструментов · grep')
+  assert.equal(progressLabel(11, 'grep'), '⚙️ 11 инструментов · grep')
+  assert.equal(progressLabel(21, 'read'), '⚙️ 21 инструмент · read')
+})
+
+test('progressLabel adds the clock only after five seconds', () => {
+  assert.equal(progressLabel(2, 'read', 3), '⚙️ 2 инструмента · read')
+  assert.equal(progressLabel(2, 'read', 12), '⚙️ 2 инструмента · read · 12 с')
+  assert.equal(progressLabel(0, '', 0), '⚙️ 0 инструментов')
 })

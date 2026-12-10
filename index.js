@@ -822,6 +822,9 @@ class Bridge {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 20000)
     timer.unref?.()
+    // A queued prompt leaves no trace in the chat until its turn starts, which
+    // can be minutes later; say so now instead of staying silent.
+    const busy = await this.#isRunning(sessionId)
     this.prompts.set(sessionId, (this.prompts.get(sessionId) ?? 0) + 1)
     try {
       await this.ctx.sessionController.prompt(
@@ -834,6 +837,7 @@ class Bridge {
         },
         controller.signal,
       )
+      if (busy) await this.#send(api, chatId, '⏳ Ход уже выполняется — текст встал в очередь.')
     } catch (error) {
       const pending = (this.prompts.get(sessionId) ?? 1) - 1
       if (pending > 0) this.prompts.set(sessionId, pending)
@@ -841,6 +845,20 @@ class Bridge {
       await this.#send(api, chatId, `⚠️ Не удалось отправить: ${describe(error)}`)
     } finally {
       clearTimeout(timer)
+    }
+  }
+
+  /**
+   * Whether a session has a turn in flight.
+   * @param {string} sessionId Session identity.
+   * @returns {Promise<boolean>} Live running flag; false when it cannot be read.
+   */
+  async #isRunning(sessionId) {
+    try {
+      const state = await this.ctx.sessionController.state({ sessionId }, this.abort.signal)
+      return state?.running === true
+    } catch {
+      return false
     }
   }
 
@@ -870,6 +888,9 @@ class Bridge {
             sessionId: session.id,
             turn,
             finalText: '',
+            tools: 0,
+            lastTool: '',
+            startedAt: Date.now(),
             progressId: null,
             progressPending: false,
             progressAt: 0,
@@ -912,7 +933,11 @@ class Bridge {
   #noteTool(state, name) {
     const api = this.api
     if (!api) return
-    const text = `⚙️ ${fmt.truncate(name, 60)}`
+    state.tools = (state.tools ?? 0) + 1
+    state.lastTool = String(name ?? '')
+    // Counting and the elapsed clock tell a stalled turn from a busy one, which
+    // a bare tool name cannot.
+    const text = fmt.progressLabel(state.tools, state.lastTool, (Date.now() - (state.startedAt ?? Date.now())) / 1000)
     const now = Date.now()
     if (state.progressId === null) {
       if (state.progressPending) return
@@ -932,7 +957,9 @@ class Bridge {
         .catch(() => {})
       return
     }
-    if (now - state.progressAt < 1200) return
+    // Telegram rate-limits edits per chat; one refresh per few seconds is enough
+    // for a progress line and leaves room for the answer that follows.
+    if (now - state.progressAt < 2500) return
     state.progressAt = now
     api.editMessageText(state.chatId, state.progressId, text).catch(() => {})
   }
