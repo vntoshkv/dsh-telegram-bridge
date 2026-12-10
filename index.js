@@ -20,6 +20,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { Telegram, TelegramError } from './lib/telegram.js'
@@ -65,6 +66,15 @@ const z = schemastery.default ?? schemastery
 const homePaths = resolveFromInstall('@deepseek-ai/dsh-home-paths')
 const credentialsModule = resolveFromInstall('@deepseek-ai/dsh-credentials')
 const credentialRef = credentialsModule.credentialRef ?? ((name) => name)
+
+/** This package's version, reported by the settings page so a stale build is visible. */
+const VERSION = (() => {
+  try {
+    return String(JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version ?? '')
+  } catch {
+    return ''
+  }
+})()
 
 /** Credential name used when `tokenEnv` is left at its default. */
 const DEFAULT_CREDENTIAL = 'TELEGRAM_BOT_TOKEN'
@@ -215,6 +225,7 @@ class Bridge {
    */
   status() {
     return {
+      version: VERSION,
       active: this.api !== null && !this.abort.signal.aborted,
       botUsername: this.botUsername,
       lastError: this.lastPollError,

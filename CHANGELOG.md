@@ -49,6 +49,8 @@ All notable changes to this plugin are documented here.
   4096-character ceiling.
 - `formatMarkdown` configuration field (default `true`), its settings-page
   checkbox in Russian and English, and the matching patch entry.
+- The settings snapshot reports the running plugin version, so a stale build
+  left in memory after an edit is visible instead of guessed.
 - `node --test` suite for the converter and the chunk planner.
 
 ### Fixed
