@@ -2,6 +2,21 @@
 
 All notable changes to this plugin are documented here.
 
+## [1.8.0] - 2026-12-10
+
+### Fixed
+
+- Questions (`ask_user_question`) and tool approvals never reached the chat: the
+  plugin did not declare `userQuestions` and `approval` in its dependencies, and
+  Cordis filters a service's events to the plugins that inject that service. The
+  listeners were registered and never called, so every question went to the
+  desktop while the chat showed only the progress line.
+
+### Added
+
+- The startup log line records the context scope, so a filtered listener can be
+  told apart from a missing one.
+
 ## [1.7.3] - 2026-12-10
 
 ### Added

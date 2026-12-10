@@ -135,6 +135,25 @@ const OPENED = {
   ],
 }
 
+/**
+ * Describe the scope tag of a context.
+ *
+ * Answerers are dispatched with `scopeTarget(agent, agent)`: an untagged
+ * listener receives every agent, a tagged one only its own subtree. Knowing
+ * which one this plugin is decides whether a silent answerer is a scope problem.
+ * @param {any} ctx Plugin context.
+ * @returns {string} `untagged` or the tag.
+ */
+function describeScope(ctx) {
+  try {
+    const scopeModule = resolveFromInstall('@deepseek-ai/dsh-scope')
+    const tag = typeof scopeModule.scopeOf === 'function' ? scopeModule.scopeOf(ctx) : undefined
+    return tag === undefined ? 'untagged' : String(tag)
+  } catch {
+    return 'unknown'
+  }
+}
+
 /** Plugin configuration. */
 export const Config = z.object({
   token: z.string().role('secret').default(''),
@@ -152,7 +171,10 @@ export const Config = z.object({
 })
 
 /** Services this plugin cannot work without. */
-export const inject = ['sessionController', 'agents', 'credentials']
+// `userQuestions` and `approval` are declared because Cordis filters a service's
+// events to the plugins that depend on it: without them the answerer listeners
+// are registered but never called, and questions silently go to the desktop.
+export const inject = ['sessionController', 'agents', 'credentials', 'userQuestions', 'approval']
 
 /**
  * Render one thrown value for a chat message.
@@ -222,7 +244,7 @@ class Bridge {
     this.disposers.push(this.ctx.on('user-questions/request', (request, next) => this.#onQuestion(request, next)))
     this.typingTimer = setInterval(() => this.#pokeTyping(), 4500)
     this.typingTimer.unref?.()
-    this.#log('info', `bridge instance started (pid ${process.pid})`)
+    this.#log('info', `bridge instance started (pid ${process.pid}) scope=${describeScope(this.ctx)}`)
     this.disposers.push(
       registerSettingsRoutes({
         ctx: this.ctx,
