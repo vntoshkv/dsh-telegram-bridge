@@ -2,6 +2,14 @@
 
 All notable changes to this plugin are documented here.
 
+## [1.7.2] - 2026-12-10
+
+### Added
+
+- The settings snapshot carries a short trace of the answerer decisions: which
+  agent asked, whether its chat was found, and whether the card was sent. It
+  makes a question that never reaches the chat diagnosable without log access.
+
 ## [1.7.1] - 2026-12-10
 
 ### Added

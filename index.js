@@ -208,6 +208,8 @@ class Bridge {
     this.prompts = new Map()
     /** @type {Map<string, number>} Chat id → last pairing-hint time. */
     this.hinted = new Map()
+    /** Recent decisions of the answerer hooks, exposed for diagnostics. */
+    this.trace = []
     this.questionSeq = 0
     this.typingTimer = null
     this.disposers = []
@@ -252,6 +254,7 @@ class Bridge {
   status() {
     return {
       version: VERSION,
+      trace: this.trace.slice(-12),
       active: this.api !== null && !this.abort.signal.aborted,
       botUsername: this.botUsername,
       lastError: this.lastPollError,
@@ -1016,7 +1019,14 @@ class Bridge {
    * @returns {Promise<string>} Approval outcome.
    */
   #onApproval(request, next) {
-    const chatId = request?.agent ? this.state.chatForSession(request.agent.id) : undefined
+    const agentId = request?.agent?.id
+    const chatId = agentId ? this.state.chatForSession(agentId) : undefined
+    this.#trace('approval', {
+      agent: agentId ? String(agentId) : null,
+      chat: chatId ? String(chatId) : null,
+      api: this.api !== null,
+      tool: request?.toolName ?? null,
+    })
     if (!chatId || !this.api || !this.#isAllowed(chatId)) return next()
     return this.#askApproval(String(chatId), request)
   }
@@ -1079,9 +1089,27 @@ class Bridge {
    * @returns {Promise<any>} Answer batch.
    */
   #onQuestion(request, next) {
-    const chatId = request?.agent ? this.state.chatForSession(request.agent.id) : undefined
+    const agentId = request?.agent?.id
+    const chatId = agentId ? this.state.chatForSession(agentId) : undefined
+    this.#trace('question', {
+      agent: agentId ? String(agentId) : null,
+      chat: chatId ? String(chatId) : null,
+      api: this.api !== null,
+      allowed: chatId ? this.#isAllowed(chatId) : false,
+      questions: Array.isArray(request?.questions) ? request.questions.length : 0,
+    })
     if (!chatId || !this.api || !this.#isAllowed(chatId)) return next()
     return this.#askQuestions(String(chatId), request)
+  }
+
+  /**
+   * Record one diagnostic decision without letting it grow without bound.
+   * @param {string} event Short event name.
+   * @param {Record<string, any>} [data] Facts about the decision.
+   */
+  #trace(event, data = {}) {
+    this.trace.push({ at: Date.now(), event, ...data })
+    if (this.trace.length > 24) this.trace.splice(0, this.trace.length - 24)
   }
 
   /**
@@ -1156,8 +1184,12 @@ class Bridge {
         .sendMessage(chatId, `${intro}${hint}`, { reply_markup: this.#questionKeyboard(entry) })
         .then((message) => {
           entry.messageId = message.message_id
+          this.#trace('question-sent', { messageId: message.message_id })
         })
-        .catch(() => entry.finish(null))
+        .catch((error) => {
+          this.#trace('question-send-failed', { error: describe(error).slice(0, 160) })
+          entry.finish(null)
+        })
     })
     if (!answer) return null
     if (answer.kind === 'custom') {
