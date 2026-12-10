@@ -108,6 +108,13 @@ const MENU_TEXT = [
   'Выберите действие кнопкой. Аргументы команд и параметры — в /help.',
 ].join('\n')
 
+/** Actions under every delivered answer, so the chat never dead-ends. */
+const ANSWER_MENU = {
+  inline_keyboard: [
+    [{ text: '☰ Меню', callback_data: 'c:menu' }, { text: '📂 Сессии', callback_data: 'c:sessions' }],
+  ],
+}
+
 /** Single button that returns from the long help text to the button screen. */
 const BACK_TO_MENU = { inline_keyboard: [[{ text: '☰ Меню', callback_data: 'c:menu' }]] }
 
@@ -980,16 +987,17 @@ class Bridge {
       api.deleteMessage(state.chatId, state.progressId).catch(() => {})
     }
     const text = String(state.finalText ?? '').trim()
+    const keyboard = { reply_markup: ANSWER_MENU }
     if (text !== '') {
-      await this.#sendLong(api, state.chatId, text)
+      await this.#sendLong(api, state.chatId, text, keyboard)
       return
     }
     const label = fmt.turnEndLabel(reason)
     if (label !== '') {
-      await this.#send(api, state.chatId, label)
+      await this.#send(api, state.chatId, label, keyboard)
       return
     }
-    if (state.fromTelegram) await this.#send(api, state.chatId, '✅ Готово, но текстового ответа нет.')
+    if (state.fromTelegram) await this.#send(api, state.chatId, '✅ Готово, но текстового ответа нет.', keyboard)
   }
 
   /** Refresh the typing indicator for every chat with a running turn. */
