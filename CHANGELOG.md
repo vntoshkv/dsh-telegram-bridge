@@ -2,6 +2,13 @@
 
 All notable changes to this plugin are documented here.
 
+## [1.7.1] - 2026-12-10
+
+### Added
+
+- Every delivered answer ends with the `☰ Меню` and `📂 Сессии` buttons, and so do
+  error and "done with no text" notices, so a chat never dead-ends after reading.
+
 ## [1.7.0] - 2026-12-10
 
 ### Added

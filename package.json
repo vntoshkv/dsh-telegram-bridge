@@ -1,6 +1,6 @@
 {
   "name": "@local/telegram-bridge",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "private": true,
   "type": "module",
   "description": "Control DeepSeek Harness sessions from a Telegram chat.",
