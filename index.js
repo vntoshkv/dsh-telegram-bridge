@@ -584,7 +584,10 @@ class Bridge {
         ? 'Сейчас выполняется ход — отправленный текст встанет в очередь.'
         : 'Можно писать текст: он уйдёт в эту сессию, ответ придёт сюда.',
     )
-    await this.#send(api, chatId, [...head, '', preview || 'История пуста.'].join('\n'), { reply_markup: OPENED })
+    const body = preview === ''
+      ? 'История пуста — можно писать задачу.'
+      : `Последние сообщения (фрагменты, до 500 символов):\n\n${preview}`
+    await this.#send(api, chatId, [...head, '', body].join('\n'), { reply_markup: OPENED })
   }
 
   /**
@@ -605,13 +608,13 @@ class Bridge {
         if (!event || typeof event !== 'object') continue
         if (event.type === 'user/message' && event.data?.source?.kind === 'user') {
           const text = fmt.userText(event.data)
-          if (text !== '') lines.push(`👤 ${fmt.truncate(text, 400)}`)
+          if (text !== '') lines.push(`👤 ${fmt.truncate(text, 320)}`)
         } else if (event.type === 'assistant/message') {
-          const text = fmt.assistantText(event.data?.message)
-          if (text !== '') lines.push(`🤖 ${fmt.truncate(text, 700)}`)
+          const text = fmt.answerOf(event.data?.message)
+          if (text !== '') lines.push(`🤖 ${fmt.truncate(text, 500)}`)
         }
       }
-      return lines.slice(-8).join('\n\n')
+      return lines.slice(-6).join('\n\n')
     } catch (error) {
       this.#log('warn', `history failed: ${describe(error)}`)
       return ''
@@ -849,7 +852,7 @@ class Bridge {
             chatId: String(chatId),
             sessionId: session.id,
             turn,
-            texts: [],
+            finalText: '',
             progressId: null,
             progressPending: false,
             progressAt: 0,
@@ -861,8 +864,10 @@ class Bridge {
         case 'assistant/message': {
           const state = this.turns.get(key)
           if (!state) return
-          const text = fmt.assistantText(data.message)
-          if (text !== '') state.texts.push(text)
+          // Steps that call tools describe what they are about to do; only the
+          // message without tool calls is the answer the chat asked for.
+          const text = fmt.answerOf(data.message)
+          if (text !== '') state.finalText = text
           return
         }
         case 'tool/call': {
@@ -930,7 +935,7 @@ class Bridge {
     if (state.progressId !== null) {
       api.deleteMessage(state.chatId, state.progressId).catch(() => {})
     }
-    const text = state.texts.join('\n\n').trim()
+    const text = String(state.finalText ?? '').trim()
     if (text !== '') {
       await this.#sendLong(api, state.chatId, text)
       return

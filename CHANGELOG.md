@@ -2,6 +2,17 @@
 
 All notable changes to this plugin are documented here.
 
+## [1.6.0] - 2026-12-10
+
+### Fixed
+
+- The chat received the model's running commentary: every `assistant/message` of
+  a turn was concatenated, so steps that only planned tool calls arrived as if
+  they were the answer. A turn now delivers the one message that calls no tools.
+- The history preview looked like a truncated answer. It is labelled as
+  fragments, capped at six messages with 320/500 characters each, and skips
+  planning steps the same way the delivery path does.
+
 ## [1.5.2] - 2026-12-10
 
 ### Changed

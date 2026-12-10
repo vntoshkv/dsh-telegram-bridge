@@ -8,7 +8,9 @@ the Harness Host, so no extra process, port, or public URL is needed.
 - A text message in an allowlisted chat becomes a prompt in that chat's bound
   Session.
 - Every turn of a bound Session is delivered back to the chat, whichever client
-  started it. Chat and desktop therefore follow the same conversation.
+  started it. Chat and desktop therefore follow the same conversation. Only the
+  final answer is delivered: the commentary a model writes while calling tools
+  stays out of the chat.
 - A tool approval (`approval/request`) and an agent question
   (`user-questions/request`) for a bound Session arrive as an inline keyboard.
   The blocking Host request waits for the tap.
