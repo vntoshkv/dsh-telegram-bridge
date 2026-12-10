@@ -2,6 +2,15 @@
 
 All notable changes to this plugin are documented here.
 
+## [1.5.2] - 2026-12-10
+
+### Changed
+
+- `/start` and `/menu` show a short screen with the buttons; the command list
+  lives in `/help` alone, so the two no longer repeat each other. Hints that
+  named a command next to an equivalent button were dropped, and an unknown
+  command answers with the menu instead of the whole help text.
+
 ## [1.5.1] - 2026-12-10
 
 ### Fixed

@@ -100,6 +100,17 @@ const HELP = [
   'Команды, список сессий, подтверждения инструментов и вопросы агента приходят кнопками.',
 ].join('\n')
 
+/** Short screen shown by /start and /menu; the long list stays behind /help. */
+const MENU_TEXT = [
+  '🤖 Мост DeepSeek Harness',
+  '',
+  'Отправьте текст — он уйдёт в активную сессию, ответ придёт сюда.',
+  'Выберите действие кнопкой. Аргументы команд и параметры — в /help.',
+].join('\n')
+
+/** Single button that returns from the long help text to the button screen. */
+const BACK_TO_MENU = { inline_keyboard: [[{ text: '☰ Меню', callback_data: 'c:menu' }]] }
+
 /** Inline menu offered by /start, /help and /menu. */
 const MENU = {
   inline_keyboard: [
@@ -113,7 +124,7 @@ const MENU = {
 const OPENED = {
   inline_keyboard: [
     [{ text: '📊 Статус', callback_data: 'c:status' }, { text: '⏹ Остановить', callback_data: 'c:stop' }],
-    [{ text: '📂 Сессии', callback_data: 'c:sessions' }, { text: '☰ Меню', callback_data: 'c:help' }],
+    [{ text: '📂 Сессии', callback_data: 'c:sessions' }, { text: '☰ Меню', callback_data: 'c:menu' }],
   ],
 }
 
@@ -408,9 +419,10 @@ class Bridge {
     const argument = rest.join(' ').trim()
     switch (command) {
       case '/start':
-      case '/help':
       case '/menu':
-        return this.#send(api, chatId, HELP, { reply_markup: MENU })
+        return this.#send(api, chatId, MENU_TEXT, { reply_markup: MENU })
+      case '/help':
+        return this.#send(api, chatId, HELP, { reply_markup: BACK_TO_MENU })
       case '/new':
         return this.#createSession(api, chatId, argument)
       case '/sessions':
@@ -435,7 +447,7 @@ class Bridge {
         return undefined
       }
       default:
-        return this.#send(api, chatId, `Неизвестная команда: ${command}\n\n${HELP}`)
+        return this.#send(api, chatId, `Неизвестная команда: ${command}`, { reply_markup: MENU })
     }
   }
 
@@ -486,7 +498,7 @@ class Bridge {
       const running = item.running ? ' · ⏳' : ''
       return `${marker} ${index + 1}. ${fmt.titleOf(item)} — ${fmt.timeAgo(item.updatedAt)} · ${fmt.shortId(item.sessionId)}${running}`
     })
-    lines.push('', 'Нажмите сессию, чтобы открыть её, или /open <номер>.')
+    lines.push('', 'Нажмите сессию, чтобы открыть её.')
     const keyboard = {
       inline_keyboard: [
         ...rows.map((item, index) => [{
@@ -496,7 +508,7 @@ class Bridge {
         [
           { text: '🔄 Обновить', callback_data: 'c:sessions' },
           { text: '🆕 Новая', callback_data: 'c:new' },
-          { text: '☰ Меню', callback_data: 'c:help' },
+          { text: '☰ Меню', callback_data: 'c:menu' },
         ],
       ],
     }
@@ -534,7 +546,7 @@ class Bridge {
    */
   async #openSession(api, chatId, argument) {
     if (argument === '') {
-      return this.#send(api, chatId, 'Укажите номер из /sessions или id сессии: /open 3')
+      return this.#send(api, chatId, 'Выберите сессию в /sessions или укажите её номер и id: /open 3')
     }
     let items = await this.#sessions()
     let sessionId
@@ -1142,8 +1154,10 @@ class Bridge {
         case 'goal':
           return this.#goal(api, chatId, '')
         case 'help':
+          return this.#send(api, chatId, HELP, { reply_markup: BACK_TO_MENU })
+        case 'menu':
         default:
-          return this.#send(api, chatId, HELP, { reply_markup: MENU })
+          return this.#send(api, chatId, MENU_TEXT, { reply_markup: MENU })
       }
     }
     if (prefix === 'o') {
