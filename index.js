@@ -252,6 +252,8 @@ class Bridge {
     this.hinted = new Map()
     /** Recent decisions of the answerer hooks, exposed for diagnostics. */
     this.trace = []
+    /** Short identity of this bridge instance, so duplicates are visible. */
+    this.instanceId = ''
     this.questionSeq = 0
     this.typingTimer = null
     this.disposers = []
@@ -267,7 +269,8 @@ class Bridge {
     this.disposers.push(this.ctx.on('user-questions/request', (request, next) => this.#onQuestion(request, next), { prepend: true }))
     this.typingTimer = setInterval(() => this.#pokeTyping(), 4500)
     this.typingTimer.unref?.()
-    this.#log('info', `bridge instance started (pid ${process.pid}) scope=${describeScope(this.ctx)} services=${describeServices(this.ctx)}`)
+    this.instanceId = randomUUID().slice(0, 6)
+    this.#log('info', `bridge instance ${this.instanceId} started (pid ${process.pid}) scope=${describeScope(this.ctx)} services=${describeServices(this.ctx)}`)
     this.disposers.push(
       registerSettingsRoutes({
         ctx: this.ctx,
@@ -300,6 +303,7 @@ class Bridge {
   status() {
     return {
       version: VERSION,
+      instance: this.instanceId,
       trace: this.trace.slice(-12),
       active: this.api !== null && !this.abort.signal.aborted,
       botUsername: this.botUsername,
