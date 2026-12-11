@@ -2,6 +2,17 @@
 
 All notable changes to this plugin are documented here.
 
+## [1.9.0] - 2026-12-11
+
+### Fixed
+
+- Questions and approvals still went to the desktop because the connected web
+  client answers the same waterfall and is registered before this plugin. Both
+  listeners are now `prepend`ed, so a bound chat is consulted first.
+- A question is claimed only after its card is actually delivered: when Telegram
+  is unreachable the request is handed back with `next()`, instead of waiting for
+  an answer nobody can see.
+
 ## [1.8.0] - 2026-12-10
 
 ### Fixed

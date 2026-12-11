@@ -136,6 +136,26 @@ const OPENED = {
 }
 
 /**
+ * Report which answerer services this context can actually reach.
+ *
+ * A dependency declared in `inject` is not proof that the service is visible:
+ * the profile may compose the plugin in an isolated world. Logging it turns a
+ * silent listener into a diagnosable fact.
+ * @param {any} ctx Plugin context.
+ * @returns {string} Service availability summary.
+ */
+function describeServices(ctx) {
+  const probe = (name) => {
+    try {
+      return typeof ctx[name] === 'object' && ctx[name] !== null ? 'yes' : 'no'
+    } catch {
+      return 'throws'
+    }
+  }
+  return `userQuestions=${probe('userQuestions')} approval=${probe('approval')} root=${ctx === ctx.root ? 'self' : 'separate'}`
+}
+
+/**
  * Describe the scope tag of a context.
  *
  * Answerers are dispatched with `scopeTarget(agent, agent)`: an untagged
@@ -240,11 +260,14 @@ class Bridge {
   /** Start polling and register listeners; returns the teardown. */
   start() {
     this.disposers.push(this.ctx.on('session/event', (session, event) => this.#onSessionEvent(session, event)))
-    this.disposers.push(this.ctx.on('approval/request', (request, next) => this.#onApproval(request, next)))
-    this.disposers.push(this.ctx.on('user-questions/request', (request, next) => this.#onQuestion(request, next)))
+    // `prepend` matters: the web client answers these waterfalls too, and it is
+    // registered by the base bundle before this plugin. Without priority the
+    // connected GUI claims every request and the chat never sees one.
+    this.disposers.push(this.ctx.on('approval/request', (request, next) => this.#onApproval(request, next), { prepend: true }))
+    this.disposers.push(this.ctx.on('user-questions/request', (request, next) => this.#onQuestion(request, next), { prepend: true }))
     this.typingTimer = setInterval(() => this.#pokeTyping(), 4500)
     this.typingTimer.unref?.()
-    this.#log('info', `bridge instance started (pid ${process.pid}) scope=${describeScope(this.ctx)}`)
+    this.#log('info', `bridge instance started (pid ${process.pid}) scope=${describeScope(this.ctx)} services=${describeServices(this.ctx)}`)
     this.disposers.push(
       registerSettingsRoutes({
         ctx: this.ctx,
@@ -1124,7 +1147,7 @@ class Bridge {
       questions: Array.isArray(request?.questions) ? request.questions.length : 0,
     })
     if (!chatId || !this.api || !this.#isAllowed(chatId)) return next()
-    return this.#askQuestions(String(chatId), request)
+    return this.#askQuestions(String(chatId), request, next)
   }
 
   /**
@@ -1145,16 +1168,26 @@ class Bridge {
    * @param {any} request User-question request.
    * @returns {Promise<{ answers: any[] }>} Answer batch.
    */
-  async #askQuestions(chatId, request) {
+  async #askQuestions(chatId, request, next) {
     const answers = []
     const questions = Array.isArray(request.questions) ? request.questions : []
     for (const question of questions) {
       if (request.signal?.aborted) break
       try {
         const answer = await this.#askOne(chatId, question, request.signal)
+        if (answer === null) {
+          // Nothing reached the chat: an unreachable Telegram must not swallow a
+          // question the desktop can still answer.
+          if (answers.length === 0) {
+            this.#trace('question-delegated', { chat: chatId, reason: 'not delivered' })
+            return next()
+          }
+          break
+        }
         if (answer) answers.push(answer)
       } catch (error) {
         this.#log('warn', `question failed: ${describe(error)}`)
+        if (answers.length === 0) return next()
         break
       }
     }
@@ -1179,7 +1212,14 @@ class Bridge {
     if (question.detail) head.push('', fmt.truncate(question.detail, 2500))
     const intro = head.join('\n')
     if (options.length === 0) {
-      await this.#send(api, chatId, `${intro}\n\nОтветьте текстом или /skip.`)
+      // A question without options is still a card: if it cannot be delivered,
+      // give the request back instead of waiting for an answer nobody saw.
+      try {
+        await api.sendMessage(chatId, `${intro}\n\nОтветьте текстом или /skip.`)
+      } catch (error) {
+        this.#trace('question-send-failed', { error: describe(error).slice(0, 160) })
+        return null
+      }
       const text = await this.#waitText(chatId, signal)
       if (text === null || text === '') return { id: question.id, selected: [] }
       return { id: question.id, selected: [], custom: text }
