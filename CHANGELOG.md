@@ -2,6 +2,31 @@
 
 All notable changes to this plugin are documented here.
 
+## [1.10.0] - 2026-12-11
+
+Bug audit of the delivery path.
+
+### Fixed
+
+- The poll loop awaited every update, and answering a question waits for the next
+  update — the tap that settles a card could never arrive. Updates are now
+  dispatched concurrently, so polling stays alive while a card is open.
+- A failing command was only logged, leaving the chat waiting forever. The chat
+  now receives «⚠️ Не удалось выполнить: …».
+- An approval whose card could not be delivered was reported as `unavailable`,
+  a silent denial; it is now delegated to the desktop, as questions already were.
+- A question had no timeout and could hold a turn indefinitely. After ten
+  minutes it is skipped with a notice.
+- A second pending text answer replaced the first waiter, losing the first
+  question. A busy chat now delegates instead.
+- `flush()` could resolve before persisting changes made while a write was in
+  flight, losing the poll offset or a fresh binding.
+- Progress lines of in-flight turns outlived a plugin reload and stayed in the
+  chat; they are deleted on dispose. Turns whose `turn/end` never arrived are
+  pruned after two hours instead of keeping the typing indicator forever.
+- Callbacks from a foreign chat, or with no session id, left the client spinning
+  on the button; every callback is now answered.
+
 ## [1.9.0] - 2026-12-11
 
 ### Fixed

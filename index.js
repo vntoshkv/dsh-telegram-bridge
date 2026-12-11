@@ -80,6 +80,8 @@ const VERSION = (() => {
 const DEFAULT_CREDENTIAL = 'TELEGRAM_BOT_TOKEN'
 /** Telegram's own per-message ceiling, in characters. */
 const TELEGRAM_LIMIT = 4096
+/** How long a chat question waits before it is skipped. */
+const QUESTION_TIMEOUT_MS = 10 * 60 * 1000
 
 const HELP = [
   '🤖 Мост DeepSeek Harness',
@@ -331,6 +333,14 @@ class Bridge {
       }
     }
     this.disposers = []
+    // Progress lines of in-flight turns would otherwise outlive the plugin and
+    // sit in the chat as a permanent "⚙️" from a turn that no longer exists.
+    const api = this.api
+    for (const state of this.turns.values()) {
+      state.closed = true
+      if (api && state.progressId !== null) api.deleteMessage(state.chatId, state.progressId).catch(() => {})
+    }
+    this.turns.clear()
     for (const entry of [...this.approvals.values()]) entry.settle('unavailable')
     for (const entry of this.answerWaiters.values()) entry.resolve(null)
     this.answerWaiters.clear()
@@ -393,7 +403,14 @@ class Bridge {
         this.lastPollError = null
         for (const update of updates) {
           this.state.offset = update.update_id + 1
-          await this.#handleUpdate(api, update).catch((error) => this.#log('warn', `update failed: ${describe(error)}`))
+          // Never await an update: answering an approval or a question waits for
+          // the next update, which the same loop could not fetch while blocked.
+          // Dispatching keeps polling alive so the tap that settles a card
+          // arrives at all.
+          void this.#handleUpdate(api, update).catch((error) => {
+            this.#log('warn', `update failed: ${describe(error)}`)
+            void this.#reportFailure(api, update, error)
+          })
         }
         if (updates.length > 0) await this.state.flush()
       } catch (error) {
@@ -442,6 +459,22 @@ class Bridge {
       return
     }
     return this.#onPrompt(api, chatId, text)
+  }
+
+  /**
+   * Tell the chat that its command failed.
+   *
+   * Without this an exception inside a command is only logged, and the chat
+   * waits for an answer that never comes.
+   * @param {Telegram} api Client.
+   * @param {any} update Failing update.
+   * @param {unknown} error Thrown value.
+   */
+  async #reportFailure(api, update, error) {
+    const chatId = update?.message?.chat?.id ?? update?.callback_query?.message?.chat?.id
+    if (chatId === undefined || !this.#isAllowed(chatId)) return
+    this.#trace('update-failed', { error: describe(error).slice(0, 160) })
+    await this.#send(api, chatId, `⚠️ Не удалось выполнить: ${describe(error)}`)
   }
 
   /**
@@ -1058,7 +1091,16 @@ class Bridge {
     const api = this.api
     if (!api) return
     const chats = new Set()
-    for (const state of this.turns.values()) chats.add(state.chatId)
+    const now = Date.now()
+    for (const [key, state] of this.turns) {
+      // A missed turn/end (a restart mid-turn, a lost event) would otherwise
+      // keep the typing indicator alive forever.
+      if (now - (state.startedAt ?? now) > 2 * 60 * 60 * 1000) {
+        this.turns.delete(key)
+        continue
+      }
+      chats.add(state.chatId)
+    }
     for (const chatId of chats) api.sendChatAction(chatId).catch(() => {})
   }
 
@@ -1078,18 +1120,19 @@ class Bridge {
       tool: request?.toolName ?? null,
     })
     if (!chatId || !this.api || !this.#isAllowed(chatId)) return next()
-    return this.#askApproval(String(chatId), request)
+    return this.#askApproval(String(chatId), request, next)
   }
 
   /**
    * Ask one chat to allow or reject a tool action.
    * @param {string} chatId Target chat.
    * @param {any} request Approval request.
+   * @param {() => Promise<string>} next Delegation when the card cannot be sent.
    * @returns {Promise<string>} Approval outcome.
    */
-  async #askApproval(chatId, request) {
+  async #askApproval(chatId, request, next) {
     const api = this.api
-    if (!api) return 'unavailable'
+    if (!api) return next()
     const token = randomUUID().slice(0, 8)
     const reason = typeof request.reason === 'string' && request.reason !== ''
       ? `\n\nПричина: ${fmt.truncate(request.reason, 500)}`
@@ -1105,8 +1148,11 @@ class Bridge {
         },
       })
     } catch (error) {
+      // Claim the request only after the card exists: an unreachable Telegram
+      // must not turn into a silent denial the desktop could still authorise.
       this.#log('warn', `approval prompt failed: ${describe(error)}`)
-      return 'unavailable'
+      this.#trace('approval-send-failed', { error: describe(error).slice(0, 160) })
+      return next()
     }
     const timeoutMs = Math.max(1, Number(this.config.approvalTimeoutMinutes) || 15) * 60000
     return new Promise((resolve) => {
@@ -1233,6 +1279,14 @@ class Bridge {
     const hint = multi ? '\n\nМожно выбрать несколько, затем «Готово».' : ''
     const answer = await new Promise((resolve) => {
       let settled = false
+      // A question nobody answers must not hang the turn forever; the desktop
+      // can still take it because the request is delegated on an empty answer.
+      const timer = setTimeout(() => {
+        this.#trace('question-timeout', { chat: chatId })
+        entry.finish(null)
+        void this.#send(api, chatId, '⏱ Не дождался ответа — вопрос пропущен.')
+      }, QUESTION_TIMEOUT_MS)
+      timer.unref?.()
       const entry = {
         chatId,
         question,
@@ -1243,6 +1297,7 @@ class Bridge {
         finish: (value) => {
           if (settled) return
           settled = true
+          clearTimeout(timer)
           signal?.removeEventListener?.('abort', onAbort)
           this.questions.delete(token)
           resolve(value)
@@ -1295,7 +1350,12 @@ class Bridge {
    */
   async #onCallback(api, query) {
     const chatId = query?.message?.chat?.id
-    if (chatId === undefined || !this.#isAllowed(chatId)) return
+    if (chatId === undefined) return
+    if (!this.#isAllowed(chatId)) {
+      // An unanswered callback keeps the client spinning on the button.
+      await api.answerCallbackQuery(query.id, 'Этот чат не подключён').catch(() => {})
+      return
+    }
     const data = typeof query.data === 'string' ? query.data : ''
     const [prefix, token, action] = data.split(':')
     if (prefix === 'c') {
@@ -1324,7 +1384,10 @@ class Bridge {
       // The whole id travels in callback_data, so opening cannot drift with a
       // list that changed since it was rendered.
       const sessionId = data.slice(2).trim()
-      if (sessionId === '') return undefined
+      if (sessionId === '') {
+        await api.answerCallbackQuery(query.id, 'Нет данных о сессии').catch(() => {})
+        return undefined
+      }
       await api.answerCallbackQuery(query.id, 'Открываю…').catch(() => {})
       const messageId = query.message?.message_id
       if (messageId !== undefined) {
@@ -1404,6 +1467,12 @@ class Bridge {
    * @returns {Promise<string | null>} Answer text, or null when skipped.
    */
   #waitText(chatId, signal) {
+    // One pending text answer per chat: a second waiter would silently replace
+    // the first and leave its question unanswered forever.
+    if (this.answerWaiters.has(chatId)) {
+      this.#trace('wait-text-busy', { chat: chatId })
+      return Promise.resolve(null)
+    }
     return new Promise((resolve) => {
       let settled = false
       const entry = {
