@@ -2,6 +2,19 @@
 
 All notable changes to this plugin are documented here.
 
+## [Unreleased]
+
+### Added
+
+- Agent development kit: `AGENTS.md`, `ROADMAP.md`, `CONTRIBUTING.md`, `docs/`
+  (architecture, conventions, testing, per-release task specs) and GitHub PR/issue
+  templates.
+
+### Changed
+
+- MTProto transport removed from the plan; Bot API over an HTTP CONNECT/SOCKS5
+  proxy remains the only transport.
+
 ## [1.10.0] - 2026-12-11
 
 Bug audit of the delivery path.

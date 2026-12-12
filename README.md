@@ -147,3 +147,20 @@ same way any workspace bundle is linked:
 - The bot answers approvals and questions only for Sessions a chat is bound to.
 - Bindings are one-to-one: binding a Session to a chat unbinds any other chat
   from it.
+
+## Документация
+
+| Документ | О чём |
+|---|---|
+| [AGENTS.md](AGENTS.md) | Правила для агентов и контрибьюторов: инварианты, Definition of Done |
+| [ROADMAP.md](ROADMAP.md) | Релизы, приоритеты, отложенные темы |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Как устроен плагин и где что менять |
+| [docs/CONVENTIONS.md](docs/CONVENTIONS.md) | Стиль кода, коммиты, версии |
+| [docs/TESTING.md](docs/TESTING.md) | Тесты, CI, ручная проверка |
+| [docs/tasks/](docs/tasks/README.md) | Задачи по релизам с критериями приёмки |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Как прислать доработку |
+
+## Участие
+
+Ветка от `main` → правка → `node --test` → PR по шаблону. Подробности —
+[CONTRIBUTING.md](CONTRIBUTING.md); инварианты и Definition of Done — [AGENTS.md](AGENTS.md).

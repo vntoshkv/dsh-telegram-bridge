@@ -22,7 +22,10 @@
     "docs",
     "icon.svg",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "ROADMAP.md"
   ],
   "dsh": {
     "bundle": {
