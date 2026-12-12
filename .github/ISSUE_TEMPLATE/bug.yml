@@ -1,0 +1,33 @@
+name: Баг
+description: Что-то работает не так
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: steps
+    attributes:
+      label: Что делали
+      description: Минимальные шаги до проблемы
+      placeholder: "1. …\n2. …"
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Ожидаемое и фактическое поведение
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Версия плагина
+      description: Блок «Статус» на странице настроек
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Диагностика
+      description: Фрагмент bridge.log и блок trace из настроек. Без токена и личных данных.
+    validations:
+      required: false

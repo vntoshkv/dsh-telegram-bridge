@@ -1,0 +1,24 @@
+name: Фича
+description: Предложить улучшение
+title: "[feat] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую задачу решает
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Как должно выглядеть
+    validations:
+      required: true
+  - type: input
+    id: roadmap
+    attributes:
+      label: Связанный релиз из ROADMAP.md
+      description: Необязательно, если не знаете
+    validations:
+      required: false
