@@ -17,6 +17,8 @@ All notable changes to this plugin are documented here.
 - MTProto transport removed from the plan; Bot API over an HTTP CONNECT/SOCKS5
   proxy remains the only transport.
 - The repository is public; contributions are accepted under the MIT license.
+- README rewritten around what, why and how: shorter setup, one settings table, and
+  details that lived only there moved to `docs/`.
 
 ## [1.10.0] - 2026-12-11
 
