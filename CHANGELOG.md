@@ -6,6 +6,8 @@ All notable changes to this plugin are documented here.
 
 ### Added
 
+- MIT license (`LICENSE`), a `license` field in the package and license sections in
+  `README.md` and `CONTRIBUTING.md`.
 - Agent development kit: `AGENTS.md`, `ROADMAP.md`, `CONTRIBUTING.md`, `docs/`
   (architecture, conventions, testing, per-release task specs) and GitHub PR/issue
   templates.
@@ -14,6 +16,7 @@ All notable changes to this plugin are documented here.
 
 - MTProto transport removed from the plan; Bot API over an HTTP CONNECT/SOCKS5
   proxy remains the only transport.
+- The repository is public; contributions are accepted under the MIT license.
 
 ## [1.10.0] - 2026-12-11
 

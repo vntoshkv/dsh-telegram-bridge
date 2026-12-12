@@ -38,5 +38,6 @@
         "@deepseek-ai/dsh-client-ui-plugin-manager"
       ]
     }
-  }
+  },
+  "license": "MIT"
 }

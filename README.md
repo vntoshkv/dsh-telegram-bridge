@@ -164,3 +164,7 @@ same way any workspace bundle is linked:
 
 Ветка от `main` → правка → `node --test` → PR по шаблону. Подробности —
 [CONTRIBUTING.md](CONTRIBUTING.md); инварианты и Definition of Done — [AGENTS.md](AGENTS.md).
+
+## Лицензия
+
+[MIT](LICENSE) © 2026 vntoshkv.
