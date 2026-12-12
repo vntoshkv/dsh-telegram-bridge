@@ -1,5 +1,8 @@
 # Telegram bridge
 
+[![CI](https://github.com/vntoshkv/dsh-telegram-bridge/actions/workflows/test.yml/badge.svg)](https://github.com/vntoshkv/dsh-telegram-bridge/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Управление DeepSeek Harness из Telegram. Бот живёт внутри процесса Harness и
 ходит в Bot API длинным поллингом — отдельный сервер, порт или публичный URL не
 нужен.
@@ -21,8 +24,8 @@
   разметку отклонили — тот же текст plain.
 - Сессии: список кнопками, открытие по тапу, `/new`, `/open`, `/close`.
 - `/stop`, `/status`, `/model`, `/goal`, инлайн-меню `/menu`.
-- Подтверждения и вопросы — inline-кнопками, с таймаутом и делегированием на
-  компьютер, если карточку не удалось доставить.
+- Подтверждения и вопросы с вариантами — inline-кнопками с таймаутом; если
+  карточку не удалось доставить, запрос уходит на компьютер.
 
 ## Как начать
 
@@ -32,7 +35,7 @@
 4. Отправьте задачу или `/new`.
 
 Токен хранится в credential-store (`TELEGRAM_BOT_TOKEN`), а не в конфигурации
-профиля. Смена настроек перезапускает плагин; привязки сохраняются.
+профиля. Изменение конфигурации перезапускает плагин; привязки сохраняются.
 
 ## Команды
 
@@ -72,6 +75,7 @@
 - Токен не попадает в конфиг, логи и сообщения.
 - Решение по подтверждению действует только в том чате, куда пришла карточка;
   без ответа — отказ.
+- Об уязвимости сообщайте приватно по [SECURITY.md](SECURITY.md), а не публичным issue.
 
 ## Ограничения
 
@@ -96,10 +100,10 @@ dsh plugin --profile desktop add link:/path/to/dsh-telegram-bridge
 |---|---|
 | [AGENTS.md](AGENTS.md) | Правила разработки: инварианты, Definition of Done |
 | [ROADMAP.md](ROADMAP.md) | Релизы и приоритеты |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Как устроено и где что менять |
-| [docs/tasks/](docs/tasks/README.md) | Задачи по релизам с критериями приёмки |
+| [docs/](docs/index.md) | Архитектура, соглашения, тесты, задачи |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Как прислать доработку |
-| [docs/TESTING.md](docs/TESTING.md) | Тесты и ручная проверка |
+| [SECURITY.md](SECURITY.md) | Как сообщить об уязвимости |
+| [SUPPORT.md](SUPPORT.md) | Куда задавать вопросы |
 
 ## Лицензия
 
