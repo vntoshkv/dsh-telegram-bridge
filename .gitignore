@@ -1,3 +1,13 @@
 node_modules/
 *.log
 .DS_Store
+
+# secrets and local config
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# local plugin state
+state.json

@@ -25,7 +25,10 @@
     "CHANGELOG.md",
     "AGENTS.md",
     "CONTRIBUTING.md",
-    "ROADMAP.md"
+    "ROADMAP.md",
+    "SECURITY.md",
+    "SUPPORT.md",
+    "CODE_OF_CONDUCT.md"
   ],
   "dsh": {
     "bundle": {

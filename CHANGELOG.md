@@ -8,6 +8,10 @@ All notable changes to this plugin are documented here.
 
 - MIT license (`LICENSE`), a `license` field in the package and license sections in
   `README.md` and `CONTRIBUTING.md`.
+- `SECURITY.md`, `SUPPORT.md`, `CODE_OF_CONDUCT.md`, `docs/index.md`, GitHub issue
+  forms, `.gitattributes`, and CI/license badges in the README.
+- `.gitignore` now covers local secrets (`.env*`, `*.pem`, `*.key`) and a stray
+  `state.json`.
 - Agent development kit: `AGENTS.md`, `ROADMAP.md`, `CONTRIBUTING.md`, `docs/`
   (architecture, conventions, testing, per-release task specs) and GitHub PR/issue
   templates.
@@ -17,6 +21,8 @@ All notable changes to this plugin are documented here.
 - MTProto transport removed from the plan; Bot API over an HTTP CONNECT/SOCKS5
   proxy remains the only transport.
 - The repository is public; contributions are accepted under the MIT license.
+- README: the timeout claim names question cards, configuration changes (not every
+  save) restart the plugin, and the documentation table points to the new files.
 - README rewritten around what, why and how: shorter setup, one settings table, and
   details that lived only there moved to `docs/`.
 
