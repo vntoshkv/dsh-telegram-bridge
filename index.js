@@ -154,7 +154,9 @@ function describeServices(ctx) {
       return 'throws'
     }
   }
-  return `userQuestions=${probe('userQuestions')} approval=${probe('approval')} root=${ctx === ctx.root ? 'self' : 'separate'}`
+  // Never touch `ctx.root`: DSH 0.3 rejects it without an explicit inject and
+  // the throw would fail the whole plugin activation.
+  return `userQuestions=${probe('userQuestions')} approval=${probe('approval')}`
 }
 
 /**

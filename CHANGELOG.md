@@ -4,6 +4,13 @@ All notable changes to this plugin are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- The plugin failed to activate on DSH 0.3.0: the startup diagnostic read
+  `ctx.root`, which 0.3 rejects without an explicit inject, so the row ended in
+  `cannot get property "root" without inject` and every route answered 404. The
+  diagnostic no longer touches the root context.
+
 ### Added
 
 - MIT license (`LICENSE`), a `license` field in the package and license sections in
